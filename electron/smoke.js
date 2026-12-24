@@ -47,7 +47,7 @@ function proxyRequest(port, url, opts = {}) {
   });
 }
 
-exports.run = async function ({ app, mainWindow, records, whistleCore, state, globalCapture }) {
+exports.run = async function ({ app, mainWindow, records, whistleCore, state, globalCapture, getTray, showMainWindow }) {
   const out = { ok: false, checks: [], errors: [] };
   const check = (name, cond, extra) => {
     out.checks.push({ name, pass: !!cond, extra: extra == null ? '' : String(extra) });
@@ -199,6 +199,23 @@ exports.run = async function ({ app, mainWindow, records, whistleCore, state, gl
       out.globalCapture = 'error:' + (e.code || '') + ':' + e.message;
     }
     check('全局抓包无管理员权限时给出明确错误', /ADMIN_REQUIRED|WinDivert/.test(out.globalCapture), out.globalCapture);
+
+    // ── 系统托盘：关闭窗口 → 隐藏到托盘（不退出）；点击托盘 → 恢复显示 ──
+    const trayHandle = typeof getTray === 'function' ? getTray() : null;
+    out.tray = { exists: !!trayHandle, destroyed: !!(trayHandle && trayHandle.tray && trayHandle.tray.isDestroyed()) };
+    check('系统托盘图标已创建', !!(trayHandle && trayHandle.tray && !trayHandle.tray.isDestroyed()), JSON.stringify(out.tray));
+
+    mainWindow.close();
+    await sleep(400);
+    const hiddenState = { destroyed: mainWindow.isDestroyed(), visible: mainWindow.isDestroyed() ? false : mainWindow.isVisible() };
+    out.trayHidden = hiddenState;
+    check('点击关闭后窗口隐藏到托盘而不退出', !hiddenState.destroyed && !hiddenState.visible, JSON.stringify(hiddenState));
+
+    if (typeof showMainWindow === 'function') showMainWindow();
+    await sleep(400);
+    const shownState = { destroyed: mainWindow.isDestroyed(), visible: mainWindow.isDestroyed() ? false : mainWindow.isVisible() };
+    out.trayShown = shownState;
+    check('点击托盘后主窗口恢复显示', !shownState.destroyed && shownState.visible, JSON.stringify(shownState));
 
     out.ok = out.checks.every((c) => c.pass);
   } catch (e) {

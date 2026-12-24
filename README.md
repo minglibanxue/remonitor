@@ -19,6 +19,7 @@
 | 视频嗅探 | 识别 `mp4 m3u8 flv ts mkv webm mov mpd ...`；`m3u8 / mpd` 标记为 **直播流 / 流媒体**，并可预览 m3u8 文本内容 |
 | 电子书嗅探 | 识别 `pdf epub mobi azw / azw3 chm djvu fb2 cbz / cbr lit ...`（无扩展名时可凭 `%PDF` 等魔数兜底） |
 | 证书管理 | 一键安装根证书到当前用户「受信任的根证书颁发机构」（`certutil -user`，需在系统弹窗点“是”）、卸载、导出 `.crt` |
+| 系统托盘 | 点击窗口关闭按钮时隐藏到任务栏通知区域（角标），抓包 / 转发继续后台运行；左键单击托盘图标恢复窗口，右键菜单可显示主窗口或退出 SniffKit；首次隐藏会冒泡提示 |
 | 其他 | 分类计数标签（全部 / 图片 / 视频 / 电子书 / JSON / 其他）、关键字过滤、复制当前筛选结果全部链接、一键清空 |
 
 ---
@@ -152,6 +153,6 @@ npm run smoke    # 启动真实 Electron 窗口做端到端冒烟（含界面、
 
 ## 八、打包与自动构建
 
-- 本地打包：`npm run dist`，产物输出到 `release/`（`SniffKit-<版本>-win-x64.exe` 安装版 + 便携版）。
+- 本地打包：`npm run dist`，产物输出到 `release/`（仅安装版 `SniffKit-Setup-<版本>-x64.exe`，安装后自动创建桌面与开始菜单快捷方式）。
 - 自动构建：推送到 `main` 分支或手动触发 GitHub Actions 工作流 **Build Windows**，构建完成后在运行记录页的 Artifacts 下载 `SniffKit-windows-x64`；推送 `v*` 标签时会自动创建 Release 并附上安装包。
 - 仓库地址：<https://github.com/minglibanxue/remonitor>

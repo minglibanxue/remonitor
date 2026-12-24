@@ -15,6 +15,7 @@ const systemProxy = require('./system-proxy');
 const cert = require('./cert');
 const globalCapture = require('./global-capture');
 const { buildRecord, toListItem } = require('./sniff');
+const { createAppTray, getWindowIconPath } = require('./tray');
 
 // ── 状态 ────────────────────────────────────────────────────────────────────
 const state = {
@@ -28,6 +29,9 @@ const state = {
 };
 
 let mainWindow = null;
+let appTray = null;
+let isQuitting = false;
+let trayHintShown = false;
 let pollTimer = null;
 let stateTimer = null;
 const records = new Map(); // id -> record (含 detail)
@@ -70,9 +74,39 @@ function currentState() {
   return JSON.parse(JSON.stringify(state));
 }
 
+function updateTrayTooltip() {
+  if (!appTray) return;
+  const parts = ['SniffKit'];
+  if (state.systemProxyOn) parts.push('代理抓包 ● 运行中');
+  if (state.globalCapture.running) parts.push('全局抓包 ● 运行中');
+  if (!state.systemProxyOn && !state.globalCapture.running) parts.push('未抓包');
+  appTray.setTooltip(parts.join(' · '));
+}
+
 function pushState() {
+  updateTrayTooltip();
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('state:update', currentState());
+  }
+}
+
+// ── 主窗口显示 / 隐藏到托盘 ─────────────────────────────────────────────────
+function showMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    if (app.isReady()) createWindow();
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function hideToTray() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.hide();
+  if (!trayHintShown && appTray) {
+    trayHintShown = true;
+    appTray.notifyHidden();
   }
 }
 
@@ -167,6 +201,7 @@ function startPolling() {
 
 // ── 窗口 ────────────────────────────────────────────────────────────────────
 function createWindow() {
+  const winIcon = getWindowIconPath();
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 900,
@@ -174,6 +209,7 @@ function createWindow() {
     minHeight: 680,
     backgroundColor: '#f0f0f3',
     title: 'SniffKit 抓包分析工具',
+    ...(winIcon ? { icon: winIcon } : {}),
     show: false,
     autoHideMenuBar: true,
     webPreferences: {
@@ -184,6 +220,13 @@ function createWindow() {
     },
   });
   mainWindow.once('ready-to-show', () => mainWindow.show());
+  // 点击关闭按钮：隐藏到系统托盘（角标），抓包/转发继续在后台运行；只有托盘菜单「退出」才真正退出
+  mainWindow.on('close', (e) => {
+    if (isQuitting) return;
+    if (!appTray) return; // 托盘不可用时保持原始关闭行为
+    e.preventDefault();
+    hideToTray();
+  });
   mainWindow.on('closed', () => { mainWindow = null; });
 
   const distIndex = path.join(__dirname, '..', 'dist', 'index.html');
@@ -401,10 +444,7 @@ if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
-    }
+    showMainWindow();
   });
 
   app.whenReady().then(async () => {
@@ -412,6 +452,14 @@ if (!gotLock) {
     cert.bind(() => whistleCore.getCertPath());
     state.isAdmin = isAdmin();
     state.forwarding = { on: !!whistleCore.getForward(), target: whistleCore.getForward() };
+
+    // 系统托盘：关闭窗口后隐藏到角标，仍可从托盘恢复或退出
+    appTray = createAppTray({
+      onShow: () => showMainWindow(),
+      onQuit: () => { isQuitting = true; app.quit(); },
+      tooltip: 'SniffKit 抓包分析工具',
+    });
+    if (!appTray) console.warn('[SniffKit] 托盘图标创建失败，关闭窗口将直接退出');
 
     registerIpc();
     createWindow();
@@ -453,14 +501,24 @@ if (!gotLock) {
     });
 
     if (process.env.SNIFFKIT_SMOKE) {
-      require('./smoke').run({ app, mainWindow, records, whistleCore, state, globalCapture }).catch((e) => {
+      require('./smoke').run({
+        app, mainWindow, records, whistleCore, state, globalCapture,
+        getTray: () => appTray, showMainWindow,
+      }).catch((e) => {
         console.error('SMOKE_FATAL', e);
         app.exit(2);
       });
     }
   });
 
+  app.on('activate', () => {
+    showMainWindow();
+  });
+
   app.on('before-quit', () => {
+    isQuitting = true;
+    try { appTray && appTray.destroy(); } catch (e) { /* ignore */ }
+    appTray = null;
     try { globalCapture.stop(); } catch (e) { /* ignore */ }
     try {
       if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
@@ -472,6 +530,7 @@ if (!gotLock) {
   });
 
   app.on('window-all-closed', () => {
-    app.quit();
+    // 有托盘时，窗口关闭只是隐藏到托盘，不退出；无托盘则按原行为退出
+    if (isQuitting || !appTray) app.quit();
   });
 }

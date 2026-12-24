@@ -1,6 +1,6 @@
 {
   "name": "sniffkit",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "SniffKit - 桌面抓包分析工具（HTTP/HTTPS 抓包、流量转发、图片/视频/电子书嗅探）",
   "author": "minglibanxue",
@@ -29,7 +29,7 @@
     "appId": "com.sniffkit.app",
     "productName": "SniffKit",
     "npmRebuild": false,
-    "artifactName": "SniffKit-${version}-win-${arch}.${ext}",
+    "artifactName": "SniffKit-Setup-${version}-${arch}.${ext}",
     "directories": {
       "output": "release"
     },
@@ -42,19 +42,22 @@
       {
         "from": "bin",
         "to": "bin"
+      },
+      {
+        "from": "build/icon.png",
+        "to": "icon.png"
+      },
+      {
+        "from": "build/icon.ico",
+        "to": "icon.ico"
       }
     ],
     "win": {
       "requestedExecutionLevel": "asInvoker",
+      "icon": "build/icon.ico",
       "target": [
         {
           "target": "nsis",
-          "arch": [
-            "x64"
-          ]
-        },
-        {
-          "target": "portable",
           "arch": [
             "x64"
           ]
@@ -70,9 +73,6 @@
       "shortcutName": "SniffKit",
       "runAfterFinish": true,
       "artifactName": "SniffKit-Setup-${version}-${arch}.${ext}"
-    },
-    "portable": {
-      "artifactName": "SniffKit-Portable-${version}-${arch}.${ext}"
     }
   }
 }
