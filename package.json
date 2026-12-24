@@ -45,6 +45,7 @@
       }
     ],
     "win": {
+      "requestedExecutionLevel": "asInvoker",
       "target": [
         {
           "target": "nsis",
@@ -63,8 +64,7 @@
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
-      "perMachine": false,
-      "requestedExecutionLevel": "asInvoker"
+      "perMachine": false
     }
   }
 }
