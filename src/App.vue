@@ -123,7 +123,7 @@
           <span class="col-ops">操作</span>
         </div>
 
-        <div class="list-body" ref="listBodyRef">
+        <div class="list-body" ref="listBodyRef" @scroll="hideHover">
           <div v-if="!filtered.length" class="empty">
             <div class="empty-icon" v-html="ICONS.all"></div>
             <div class="empty-title">暂无{{ tabLabel }}数据</div>
@@ -139,6 +139,9 @@
             class="row"
             :class="{ active: row.id === selectedId, pending: row.pending }"
             @click="selectRow(row)"
+            @mouseenter="onRowEnter(row, $event)"
+            @mousemove="onRowMove($event)"
+            @mouseleave="hideHover"
           >
             <span class="col-status">
               <span class="status-pill" :class="statusClass(row.status)">{{ row.pending ? '···' : row.status }}</span>
@@ -248,6 +251,17 @@
       </section>
     </main>
 
+    <!-- 图片行悬浮缩略图 -->
+    <Teleport to="body">
+      <div v-if="hover.show" class="hover-thumb" :style="{ left: hover.x + 'px', top: hover.y + 'px' }">
+        <div class="hover-thumb-img"><img :src="hover.src" alt="" /></div>
+        <div class="hover-thumb-meta">
+          <span class="kind-tag cat-image">{{ hover.kind }}</span>
+          <span>{{ hover.size }}</span>
+        </div>
+      </div>
+    </Teleport>
+
     <!-- Toast -->
     <div class="toasts">
       <transition-group name="toast">
@@ -265,6 +279,7 @@ const TABS = [
   { key: 'image', label: '图片' },
   { key: 'video', label: '视频' },
   { key: 'ebook', label: '电子书' },
+  { key: 'json', label: 'JSON' },
   { key: 'other', label: '其他' },
 ];
 const DETAIL_TABS = [
@@ -278,6 +293,7 @@ const ICONS = {
   image: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.6"/><path d="M4 17l4.5-4.2 3.5 3 3-2.4L20 17.2"/></svg>',
   video: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5.5" width="12.5" height="13" rx="2.5"/><path d="M15.5 10.2l5-2.7v9l-5-2.7"/></svg>',
   ebook: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6.5C10.5 5.3 8.5 4.8 5 4.8v13c3.5 0 5.5.5 7 1.7 1.5-1.2 3.5-1.7 7-1.7v-13c-3.5 0-5.5.5-7 1.7z"/><path d="M12 6.5v13"/></svg>',
+  json: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4.5H8A1.5 1.5 0 0 0 6.5 6v3.3a2 2 0 0 1-2 2 2 2 0 0 1 2 2V16.5A1.5 1.5 0 0 0 8 18h1"/><path d="M15 4.5h1A1.5 1.5 0 0 1 17.5 6v3.3a2 2 0 0 0 2 2 2 2 0 0 0-2 2V16.5A1.5 1.5 0 0 1 16 18h-1"/><circle cx="10" cy="9.6" r=".8" fill="currentColor" stroke="none"/><circle cx="14" cy="12" r=".8" fill="currentColor" stroke="none"/><circle cx="10" cy="14.4" r=".8" fill="currentColor" stroke="none"/></svg>',
   other: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 7.5h6l1.8 2H19.5v9.5a1.5 1.5 0 0 1-1.5 1.5H6a1.5 1.5 0 0 1-1.5-1.5z"/><path d="M4.5 7.5V6A1.5 1.5 0 0 1 6 4.5h4l1.8 2"/></svg>',
 };
 const MAX_RENDER = 800;
@@ -364,7 +380,7 @@ function resetAll() {
 
 // ── 过滤 / 统计 ─────────────────────────────────────────────────────────────
 const counts = computed(() => {
-  const c = { all: 0, image: 0, video: 0, ebook: 0, other: 0 };
+  const c = { all: 0, image: 0, video: 0, ebook: 0, json: 0, other: 0 };
   for (const s of sessions.value) {
     c.all++;
     if (c[s.category] != null) c[s.category]++;
@@ -466,7 +482,7 @@ function statusClass(s) {
   return 'st-5xx';
 }
 function categoryLabel(c) {
-  return { image: '图片', video: '视频', ebook: '电子书', other: '其他' }[c] || '';
+  return { image: '图片', video: '视频', ebook: '电子书', json: 'JSON', other: '其他' }[c] || '';
 }
 
 // ── 操作 ────────────────────────────────────────────────────────────────────
@@ -610,11 +626,40 @@ async function copyDetailCurl() {
   notify('已复制 cURL 命令', 'success', 1800);
 }
 
+// ── 图片悬浮缩略图 ──────────────────────────────────────────────────────────
+const hover = reactive({ show: false, src: '', kind: '', size: '', x: 0, y: 0 });
+const HOVER_BOX_W = 310;
+const HOVER_BOX_H = 300;
+
+function positionHover(e) {
+  let x = e.clientX + 18;
+  let y = e.clientY + 18;
+  if (x + HOVER_BOX_W > window.innerWidth - 8) x = Math.max(8, e.clientX - HOVER_BOX_W - 18);
+  if (y + HOVER_BOX_H > window.innerHeight - 8) y = Math.max(8, window.innerHeight - HOVER_BOX_H - 8);
+  hover.x = x;
+  hover.y = y;
+}
+function onRowEnter(row, e) {
+  if (!row || !row.thumb) { hideHover(); return; }
+  hover.src = row.thumb;
+  hover.kind = row.kind || 'IMAGE';
+  hover.size = fmtSize(row.size);
+  hover.show = true;
+  positionHover(e);
+}
+function onRowMove(e) {
+  if (hover.show) positionHover(e);
+}
+function hideHover() {
+  if (hover.show) hover.show = false;
+}
+
 // ── 生命周期 / 事件 ─────────────────────────────────────────────────────────
 let offState, offBatch, offRemove, offReset;
 
 onMounted(async () => {
   const offs = [];
+  window.addEventListener('blur', hideHover);
   offs.push(api.onState((st) => {
     state.value = st;
     if (!state.value.forwarding.on) {
@@ -641,6 +686,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  window.removeEventListener('blur', hideHover);
   try { offState && offState(); offBatch && offBatch(); offRemove && offRemove(); offReset && offReset(); } catch (e) { /* ignore */ }
 });
 </script>

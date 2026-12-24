@@ -77,13 +77,14 @@ exports.run = async function ({ app, mainWindow, records, whistleCore, state, gl
     await sleep(2600);
 
     const recs = Array.from(records.values());
-    const cnt = { image: 0, video: 0, ebook: 0, other: 0 };
+    const cnt = { image: 0, video: 0, ebook: 0, json: 0, other: 0 };
     recs.forEach((r) => { cnt[r.category] = (cnt[r.category] || 0) + 1; });
     out.counts = cnt;
     check('主进程收到 7 条记录', recs.length >= 7, 'got ' + recs.length);
     check('图片嗅探 ≥1', cnt.image >= 1, cnt.image);
     check('视频嗅探 ≥2', cnt.video >= 2, cnt.video);
     check('电子书嗅探 ≥2', cnt.ebook >= 2, cnt.ebook);
+    check('JSON 嗅探 ≥1', cnt.json >= 1, cnt.json);
 
     // 渲染层 DOM 检查
     const dom = await mainWindow.webContents.executeJavaScript(`(function(){
@@ -105,6 +106,27 @@ exports.run = async function ({ app, mainWindow, records, whistleCore, state, gl
     await sleep(300);
     const imgRows = await mainWindow.webContents.executeJavaScript(`document.querySelectorAll('.row').length`);
     check('点击「图片」标签后仅显示图片行', imgRows === cnt.image || imgRows >= 1 && imgRows < dom.rows, 'imgRows=' + imgRows);
+    // 鼠标悬浮到图片行，验证出现放大缩略图浮层
+    const hoverInfo = await mainWindow.webContents.executeJavaScript(`new Promise(function(resolve){
+      const row = document.querySelector('.row');
+      if (!row) return resolve({ ok: false, reason: 'no row' });
+      const r = row.getBoundingClientRect();
+      row.dispatchEvent(new MouseEvent('mouseenter', { clientX: r.left + 20, clientY: r.top + 10 }));
+      row.dispatchEvent(new MouseEvent('mousemove', { clientX: r.left + 30, clientY: r.top + 12 }));
+      setTimeout(function(){
+        const pop = document.querySelector('.hover-thumb');
+        const img = pop && pop.querySelector('img');
+        const pr = pop ? pop.getBoundingClientRect() : null;
+        const out = { ok: !!pop, hasImg: !!img, natural: img ? img.naturalWidth : 0, label: pop ? pop.textContent.replace(/\\s+/g, ' ').trim() : '', box: pr ? [Math.round(pr.width), Math.round(pr.height)] : null };
+        row.dispatchEvent(new MouseEvent('mouseleave'));
+        setTimeout(function(){
+          out.closedAfterLeave = !document.querySelector('.hover-thumb');
+          resolve(out);
+        }, 120);
+      }, 200);
+    })`);
+    out.hover = hoverInfo;
+    check('图片行悬浮出现缩略图浮层', hoverInfo.ok && hoverInfo.hasImg && hoverInfo.natural > 0 && hoverInfo.closedAfterLeave, JSON.stringify(hoverInfo));
     // 点击第一条图片行，验证详情渲染
     await mainWindow.webContents.executeJavaScript(`(function(){ const r = document.querySelector('.row'); r && r.click(); return true; })()`);
     await sleep(500);

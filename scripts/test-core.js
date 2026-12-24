@@ -103,6 +103,7 @@ function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
   }
   const byPath = (p) => recs.find(r => r.url.endsWith(p));
   check('html 识别为 other', byPath('/index.html').category === 'other');
+  check('json 识别为 json 分类', byPath('/api/data.json').category === 'json' && byPath('/api/data.json').kind === 'JSON');
   check('json 有文本预览', byPath('/api/data.json').previewType === 'json' && byPath('/api/data.json').textPreview.includes('hello'));
   check('POST 请求体预览', byPath('/api/data.json').detail.reqText.includes('hello'));
   check('png 识别为图片且有缩略图', byPath('/pic.png').category === 'image' && !!byPath('/pic.png').thumb && byPath('/pic.png').thumb.startsWith('data:image/png;base64,'));

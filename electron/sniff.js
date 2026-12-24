@@ -59,6 +59,11 @@ function classify(url, mime, headBuf, extIn) {
     return { category: 'ebook', kind, isStream: false };
   }
 
+  // JSON 接口（application/json、application/xxx+json、.json）
+  if (ext === 'json' || /json/.test(m)) {
+    return { category: 'json', kind: 'JSON', isStream: false };
+  }
+
   // 视频 / 流媒体
   if (m.startsWith('video/') || /mpegurl|dash\+xml/.test(m) || VIDEO_EXT.has(ext)) {
     if (ext === 'm3u8' || ext === 'm3u' || /mpegurl/.test(m)) {

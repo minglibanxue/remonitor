@@ -1,6 +1,6 @@
 {
   "name": "sniffkit",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "SniffKit - 桌面抓包分析工具（HTTP/HTTPS 抓包、流量转发、图片/视频/电子书嗅探）",
   "author": "minglibanxue",
