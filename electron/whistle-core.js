@@ -80,7 +80,8 @@ function start(opts) {
       const options = {
         port: listenPort,
         host: '127.0.0.1',
-        mode: 'pureProxy',
+        // pureProxy：只关掉 WebUI；capture：必须显式开启，否则 pureProxy 下 whistle 只做盲隧道，HTTPS 只会记录成 host:443
+        mode: 'pureProxy|capture',
         storage: opts.storage || 'sniffkit',
         debugMode: false,
       };

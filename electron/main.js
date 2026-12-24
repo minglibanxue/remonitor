@@ -108,6 +108,8 @@ function pollOnce() {
     for (const id of newIds) {
       const item = (d.data && d.data[id]) || whistleCore.getItem(id);
       if (!item) continue;
+      // 跳过 CONNECT 隧道记录（如 host:443）：浏览器预连接/握手失败时只剩这类记录，不是真实 HTTP 请求
+      if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(item.url || '')) { lastId = id; continue; }
       const rec = buildRecord(item);
       records.set(id, rec);
       batch.push(rec);

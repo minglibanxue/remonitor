@@ -179,8 +179,12 @@ function buildRecord(item, opts) {
   const duration = endTime ? Math.max(0, endTime - startTime) : 0;
   const size = typeof res.size === 'number' ? res.size : (resBuf ? resBuf.length : 0);
   const reqSize = typeof req.size === 'number' ? req.size : (reqBuf ? reqBuf.length : 0);
-  const status = res.statusCode != null ? Number(res.statusCode) : null;
-  const pending = status == null;
+  const rawStatus = res.statusCode;
+  const statusNum = rawStatus != null ? Number(rawStatus) : NaN;
+  const status = Number.isFinite(statusNum) && statusNum > 0 ? statusNum : null;
+  // whistle 异常会话的 statusCode 是字符串（captureError / aborted 等），单独保留用于展示
+  const statusText = res.statusMessage || (rawStatus != null && status == null ? String(rawStatus) : '');
+  const pending = rawStatus == null;
 
   return {
     id: item.id,
@@ -192,7 +196,7 @@ function buildRecord(item, opts) {
     isHttps: u.protocol === 'https' || !!item.isHttps,
     method: (req.method || 'GET').toUpperCase(),
     status,
-    statusText: res.statusMessage || '',
+    statusText,
     mime,
     ext,
     category: cls.category,
