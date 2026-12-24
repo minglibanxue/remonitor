@@ -64,7 +64,15 @@
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
-      "perMachine": false
+      "perMachine": false,
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "shortcutName": "SniffKit",
+      "runAfterFinish": true,
+      "artifactName": "SniffKit-Setup-${version}-${arch}.${ext}"
+    },
+    "portable": {
+      "artifactName": "SniffKit-Portable-${version}-${arch}.${ext}"
     }
   }
 }
