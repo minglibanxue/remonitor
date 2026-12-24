@@ -1,0 +1,475 @@
+'use strict';
+
+const { app, BrowserWindow, ipcMain, Menu, shell, dialog, clipboard } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const { execFileSync, spawn } = require('child_process');
+
+// ── 数据目录（必须在 require('whistle') 之前设置 WHISTLE_PATH）──────────────
+const DATA_DIR = path.join(app.getPath('userData'), 'sniffkit-data');
+process.env.WHISTLE_PATH = path.join(DATA_DIR, 'whistle');
+const SYS_PROXY_BACKUP = path.join(DATA_DIR, 'sysproxy-backup.json');
+
+const whistleCore = require('./whistle-core');
+const systemProxy = require('./system-proxy');
+const cert = require('./cert');
+const globalCapture = require('./global-capture');
+const { buildRecord, toListItem } = require('./sniff');
+
+// ── 状态 ────────────────────────────────────────────────────────────────────
+const state = {
+  proxyPort: 0,
+  proxyReady: false,
+  systemProxyOn: false,
+  globalCapture: { running: false, stats: null, lastError: '' },
+  forwarding: { on: false, target: '' },
+  cert: { installed: false, subject: '', path: '' },
+  isAdmin: false,
+};
+
+let mainWindow = null;
+let pollTimer = null;
+let stateTimer = null;
+const records = new Map(); // id -> record (含 detail)
+const pendingSince = new Map(); // id -> first pending ts
+let lastId = '0';
+let pollBusy = false;
+const MAX_RECORDS = 5000;
+
+function isAdmin() {
+  try {
+    const koffi = require('koffi');
+    const sh = koffi.load('shell32.dll');
+    const fn = sh.func('bool __stdcall IsUserAnAdmin()');
+    if (fn()) return true;
+  } catch (e) { /* ignore */ }
+  try {
+    execFileSync('net', ['session'], { windowsHide: true, stdio: 'ignore' });
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+function getSelfPids() {
+  const set = new Set([process.pid]);
+  try {
+    for (const m of app.getAppMetrics()) {
+      if (m && m.pid) set.add(m.pid);
+      if (m && m.processId) set.add(m.processId);
+    }
+  } catch (e) { /* ignore */ }
+  return set;
+}
+
+function currentState() {
+  if (state.forwarding.on === false) {
+    const t = whistleCore.getForward();
+    if (t) state.forwarding = { on: true, target: t };
+  }
+  return JSON.parse(JSON.stringify(state));
+}
+
+function pushState() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('state:update', currentState());
+  }
+}
+
+async function refreshCertState() {
+  const info = cert.getInfo();
+  state.cert = {
+    installed: info ? await cert.isInstalled() : false,
+    subject: info ? info.subject : '',
+    path: info ? info.path : '',
+  };
+}
+
+function sendBatch(list) {
+  if (!list.length) return;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('sessions:batch', list.map(toListItem));
+  }
+}
+
+// ── 轮询 whistle 抓包数据 ───────────────────────────────────────────────────
+function pollOnce() {
+  if (pollBusy || !whistleCore.isStarted()) return;
+  pollBusy = true;
+  try {
+    const pendingIds = Array.from(pendingSince.keys());
+    const opts = { startTime: lastId || '0', count: 300 };
+    if (pendingIds.length) opts.ids = pendingIds;
+    const d = whistleCore.getData(opts);
+    if (!d) return;
+
+    const batch = [];
+    const newIds = d.newIds || [];
+    for (const id of newIds) {
+      const item = (d.data && d.data[id]) || whistleCore.getItem(id);
+      if (!item) continue;
+      const rec = buildRecord(item);
+      records.set(id, rec);
+      batch.push(rec);
+      if (rec.pending) {
+        if (!pendingSince.has(id)) pendingSince.set(id, Date.now());
+      }
+      lastId = id;
+    }
+    if (d.lastId && !newIds.length && lastId === '0') lastId = d.lastId;
+
+    // 更新之前 pending 的请求
+    if (pendingIds.length && d.data) {
+      for (const id of pendingIds) {
+        const item = d.data[id];
+        if (!item) continue;
+        const rec = buildRecord(item);
+        records.set(id, rec);
+        batch.push(rec);
+        if (!rec.pending) pendingSince.delete(id);
+        else if (Date.now() - (pendingSince.get(id) || 0) > 60000) pendingSince.delete(id);
+      }
+    } else if (pendingIds.length) {
+      for (const id of pendingIds) {
+        if (Date.now() - (pendingSince.get(id) || 0) > 60000) pendingSince.delete(id);
+      }
+    }
+
+    if (batch.length) sendBatch(batch);
+
+    // 超出上限时移除最旧的记录
+    if (records.size > MAX_RECORDS) {
+      const removed = [];
+      const over = records.size - MAX_RECORDS;
+      let i = 0;
+      for (const id of records.keys()) {
+        records.delete(id);
+        removed.push(id);
+        if (++i >= over) break;
+      }
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('sessions:remove', removed);
+      }
+    }
+  } catch (e) {
+    console.error('[poll] error', e);
+  } finally {
+    pollBusy = false;
+  }
+}
+
+function startPolling() {
+  if (pollTimer) return;
+  pollTimer = setInterval(pollOnce, 350);
+}
+
+// ── 窗口 ────────────────────────────────────────────────────────────────────
+function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1440,
+    height: 900,
+    minWidth: 1080,
+    minHeight: 680,
+    backgroundColor: '#f0f0f3',
+    title: 'SniffKit 抓包分析工具',
+    show: false,
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      spellcheck: false,
+    },
+  });
+  mainWindow.once('ready-to-show', () => mainWindow.show());
+  mainWindow.on('closed', () => { mainWindow = null; });
+
+  const distIndex = path.join(__dirname, '..', 'dist', 'index.html');
+  mainWindow.loadFile(distIndex);
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+}
+
+// ── IPC ─────────────────────────────────────────────────────────────────────
+function registerIpc() {
+  ipcMain.handle('app:get-state', () => ({
+    state: currentState(),
+    list: Array.from(records.values()).map(toListItem),
+  }));
+
+  ipcMain.handle('capture:start-proxy', async () => {
+    try {
+      if (!whistleCore.isStarted()) throw new Error('抓包内核尚未就绪');
+      const port = whistleCore.getPort();
+      systemProxy.enable(port, SYS_PROXY_BACKUP);
+      state.systemProxyOn = systemProxy.isOurProxyOn(port);
+      state.proxyPort = port;
+      pushState();
+      return { ok: true, state: currentState() };
+    } catch (e) {
+      return { ok: false, message: String(e.message || e) };
+    }
+  });
+
+  ipcMain.handle('capture:stop-proxy', async () => {
+    try {
+      const port = whistleCore.getPort();
+      systemProxy.disable(SYS_PROXY_BACKUP);
+      state.systemProxyOn = systemProxy.isOurProxyOn(port);
+      pushState();
+      return { ok: true, state: currentState() };
+    } catch (e) {
+      return { ok: false, message: String(e.message || e) };
+    }
+  });
+
+  ipcMain.handle('capture:start-global', async () => {
+    try {
+      const port = whistleCore.getPort();
+      if (!port) throw new Error('抓包内核尚未就绪');
+      globalCapture.start({ proxyPort: port, getSelfPids });
+      state.globalCapture = { running: true, stats: globalCapture.getStatus().stats, lastError: '' };
+      pushState();
+      return { ok: true, state: currentState() };
+    } catch (e) {
+      state.globalCapture = { running: false, stats: null, lastError: String(e.message || e) };
+      pushState();
+      return { ok: false, code: e.code || '', message: String(e.message || e) };
+    }
+  });
+
+  ipcMain.handle('capture:stop-global', async () => {
+    try {
+      globalCapture.stop();
+    } catch (e) { /* ignore */ }
+    state.globalCapture = { running: false, stats: null, lastError: '' };
+    pushState();
+    return { ok: true, state: currentState() };
+  });
+
+  ipcMain.handle('capture:status', () => globalCapture.getStatus());
+
+  ipcMain.handle('forward:set', async (e, payload) => {
+    try {
+      const enabled = !!(payload && payload.enabled);
+      const target = String((payload && payload.target) || '').trim();
+      if (enabled) {
+        whistleCore.setForward(target);
+        state.forwarding = { on: true, target };
+      } else {
+        whistleCore.setForward('');
+        state.forwarding = { on: false, target: '' };
+      }
+      pushState();
+      return { ok: true, state: currentState() };
+    } catch (err) {
+      return { ok: false, message: String(err.message || err) };
+    }
+  });
+
+  ipcMain.handle('cert:install', async () => {
+    try {
+      const ok = await cert.install();
+      await refreshCertState();
+      pushState();
+      return { ok, state: currentState() };
+    } catch (e) {
+      await refreshCertState();
+      pushState();
+      return { ok: false, message: String(e.message || e) };
+    }
+  });
+
+  ipcMain.handle('cert:uninstall', async () => {
+    try {
+      await cert.uninstall();
+      await refreshCertState();
+      pushState();
+      return { ok: true, state: currentState() };
+    } catch (e) {
+      return { ok: false, message: String(e.message || e) };
+    }
+  });
+
+  ipcMain.handle('cert:export', async () => {
+    try {
+      const info = cert.getInfo();
+      if (!info) throw new Error('根证书尚未生成');
+      const r = await dialog.showSaveDialog(mainWindow, {
+        title: '导出根证书',
+        defaultPath: path.join(app.getPath('desktop'), 'sniffkit-root-ca.crt'),
+        filters: [{ name: '证书文件', extensions: ['crt', 'pem', 'cer'] }],
+      });
+      if (r.canceled || !r.filePath) return { ok: false, canceled: true };
+      cert.exportTo(r.filePath);
+      return { ok: true, path: r.filePath };
+    } catch (e) {
+      return { ok: false, message: String(e.message || e) };
+    }
+  });
+
+  ipcMain.handle('cert:open-folder', async () => {
+    const info = cert.getInfo();
+    if (!info) return { ok: false };
+    shell.showItemInFolder(info.path);
+    return { ok: true };
+  });
+
+  ipcMain.handle('sessions:clear', async () => {
+    records.clear();
+    pendingSince.clear();
+    try {
+      // 让 whistle 返回当前末尾 id，避免旧数据被重新拉回
+      const d = whistleCore.getData({ startTime: -2, count: 0 });
+      if (d && d.endId) lastId = d.endId;
+      else lastId = '0';
+    } catch (e) { lastId = '0'; }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('sessions:reset');
+    }
+    return { ok: true };
+  });
+
+  ipcMain.handle('session:detail', async (e, id) => {
+    const rec = records.get(id);
+    if (!rec) return null;
+    return {
+      id: rec.id,
+      url: rec.url,
+      method: rec.method,
+      status: rec.status,
+      statusText: rec.statusText,
+      mime: rec.mime,
+      ext: rec.ext,
+      category: rec.category,
+      kind: rec.kind,
+      isStream: rec.isStream,
+      size: rec.size,
+      reqSize: rec.reqSize,
+      startTime: rec.startTime,
+      duration: rec.duration,
+      remoteIp: rec.remoteIp,
+      clientIp: rec.clientIp,
+      httpVersion: rec.httpVersion,
+      useH2: rec.useH2,
+      pending: rec.pending,
+      detail: rec.detail,
+    };
+  });
+
+  ipcMain.handle('app:open-external', async (e, url) => {
+    try {
+      const u = String(url || '');
+      if (!/^https?:\/\//i.test(u)) return { ok: false, message: '仅支持打开 http/https 链接' };
+      await shell.openExternal(u);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, message: String(err.message || err) };
+    }
+  });
+
+  ipcMain.handle('app:copy', async (e, text) => {
+    clipboard.writeText(String(text == null ? '' : text));
+    return { ok: true };
+  });
+
+  ipcMain.handle('app:restart-admin', async () => {
+    try {
+      const exe = process.execPath;
+      const appPath = app.getAppPath();
+      const q = (s) => "'" + String(s).replace(/'/g, "''") + "'";
+      const argPart = app.isPackaged ? '' : ' -ArgumentList ' + q('"' + appPath + '"');
+      const ps = 'Start-Process -FilePath ' + q(exe) + argPart + ' -Verb RunAs';
+      spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', ps], {
+        detached: true, stdio: 'ignore', windowsHide: true,
+      }).unref();
+      setTimeout(() => app.quit(), 400);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, message: String(err.message || err) };
+    }
+  });
+}
+
+// ── 生命周期 ────────────────────────────────────────────────────────────────
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+
+  app.whenReady().then(async () => {
+    Menu.setApplicationMenu(null);
+    cert.bind(() => whistleCore.getCertPath());
+    state.isAdmin = isAdmin();
+    state.forwarding = { on: !!whistleCore.getForward(), target: whistleCore.getForward() };
+
+    registerIpc();
+    createWindow();
+    startPolling();
+
+    try {
+      const info = await whistleCore.start({
+        port: 8899,
+        storage: 'sniffkit',
+      });
+      state.proxyPort = info.port;
+      state.proxyReady = true;
+      await refreshCertState();
+      pushState();
+      console.log('[SniffKit] whistle started on 127.0.0.1:' + info.port);
+    } catch (e) {
+      console.error('[SniffKit] whistle start failed', e);
+      state.proxyReady = false;
+      pushState();
+    }
+
+    // 全局抓包统计刷新
+    stateTimer = setInterval(() => {
+      if (state.globalCapture.running) {
+        const st = globalCapture.getStatus();
+        state.globalCapture.stats = st.stats;
+        state.globalCapture.lastError = st.lastError || '';
+        if (!st.running) state.globalCapture.running = false;
+        pushState();
+      }
+    }, 1000);
+
+    mainWindow && mainWindow.webContents.once('did-finish-load', () => {
+      pushState();
+      // 通知渲染层重新拉取（如果窗口刷新过）
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('sessions:batch', Array.from(records.values()).map(toListItem));
+      }
+    });
+
+    if (process.env.SNIFFKIT_SMOKE) {
+      require('./smoke').run({ app, mainWindow, records, whistleCore, state, globalCapture }).catch((e) => {
+        console.error('SMOKE_FATAL', e);
+        app.exit(2);
+      });
+    }
+  });
+
+  app.on('before-quit', () => {
+    try { globalCapture.stop(); } catch (e) { /* ignore */ }
+    try {
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      if (stateTimer) { clearInterval(stateTimer); stateTimer = null; }
+      if (state.systemProxyOn || fs.existsSync(SYS_PROXY_BACKUP)) {
+        systemProxy.disable(SYS_PROXY_BACKUP);
+      }
+    } catch (e) { /* ignore */ }
+  });
+
+  app.on('window-all-closed', () => {
+    app.quit();
+  });
+}

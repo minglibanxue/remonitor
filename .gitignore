@@ -1,0 +1,9 @@
+node_modules/
+dist/
+release/
+*.log
+*.tmp
+scripts/smoke-result.json
+scripts/smoke.png
+.DS_Store
+Thumbs.db

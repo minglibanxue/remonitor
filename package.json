@@ -1,0 +1,70 @@
+{
+  "name": "sniffkit",
+  "version": "0.1.0",
+  "private": true,
+  "description": "SniffKit - 桌面抓包分析工具（HTTP/HTTPS 抓包、流量转发、图片/视频/电子书嗅探）",
+  "author": "minglibanxue",
+  "license": "Apache-2.0",
+  "main": "electron/main.js",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "start": "electron .",
+    "test": "node scripts/test-core.js && node scripts/test-global-logic.js",
+    "smoke": "npm run build && node scripts/run-smoke.js",
+    "dist": "npm run build && electron-builder --win --publish never"
+  },
+  "dependencies": {
+    "koffi": "^3.5.1",
+    "whistle": "^2.10.16"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^6.1.2",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.0.12",
+    "vite": "^8.4.6",
+    "vue": "^3.5.48"
+  },
+  "build": {
+    "appId": "com.sniffkit.app",
+    "productName": "SniffKit",
+    "npmRebuild": false,
+    "artifactName": "SniffKit-${version}-win-${arch}.${ext}",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "electron/**/*",
+      "dist/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "bin",
+        "to": "bin"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false,
+      "requestedExecutionLevel": "asInvoker"
+    }
+  }
+}
