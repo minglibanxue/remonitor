@@ -5,5 +5,7 @@ release/
 *.tmp
 scripts/smoke-result.json
 scripts/smoke.png
+scripts/smoke-phone.png
+scripts/smoke-lan.png
 .DS_Store
-Thumbs.dbscripts/smoke-phone.png
+Thumbs.db

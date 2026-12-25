@@ -792,3 +792,121 @@ input, button { font-family: inherit; outline: none; }
   font-size: 11.5px;
   line-height: 1.65;
 }
+
+/* 手机面板：USB / 局域网 切换 */
+.mode-tabs {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  margin-bottom: 12px;
+  background: var(--slate-3);
+  border: 1px solid var(--slate-5);
+  border-radius: 10px;
+}
+.mode-tab {
+  padding: 5px 14px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--slate-10);
+  font-size: var(--fs-small);
+  font-family: inherit;
+  cursor: pointer;
+  transition: background .14s ease, color .14s ease, box-shadow .14s ease;
+}
+.mode-tab:hover { color: var(--slate-12); }
+.mode-tab.active {
+  background: #fff;
+  color: var(--slate-12);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgb(28 32 36 / .12);
+}
+
+/* 局域网信息行 */
+.lan-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  margin-bottom: 6px;
+  border: 1px solid var(--slate-5);
+  border-radius: 9px;
+  background: var(--slate-2);
+  font-size: var(--fs-small);
+}
+.lan-label {
+  flex-shrink: 0;
+  color: var(--slate-9);
+  font-size: 12px;
+  min-width: 84px;
+}
+.lan-val {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--blue-11);
+  background: #fff;
+  border: 1px solid var(--slate-4);
+  border-radius: 6px;
+  padding: 3px 7px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lan-ips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  font-size: 12px;
+}
+.lan-ip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: var(--green-3);
+  border: 1px solid var(--green-6);
+  color: var(--green-12);
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+.lan-ip.virtual { background: var(--slate-2); border-color: var(--slate-5); color: var(--slate-10); }
+.lan-ip em {
+  font-style: normal;
+  font-family: inherit;
+  font-size: 10.5px;
+  opacity: .72;
+  max-width: 130px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fw-cmd { margin: 8px 0; }
+.fw-cmd code {
+  display: block;
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: #fff;
+  border: 1px solid var(--slate-5);
+  color: var(--slate-12);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.5;
+  word-break: break-all;
+  user-select: all;
+}
+.syscert-ok {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--green-2);
+  border: 1px solid var(--green-6);
+  color: var(--green-12);
+  font-size: var(--fs-small);
+  line-height: 1.55;
+  word-break: break-all;
+}

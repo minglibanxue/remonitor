@@ -18,7 +18,8 @@
 | 图片嗅探 | 按扩展名 / MIME / 文件魔数识别 `jpg png gif webp bmp svg ico avif heic...`，列表内显示缩略图，详情可看大图 |
 | 视频嗅探 | 识别 `mp4 m3u8 flv ts mkv webm mov mpd ...`；`m3u8 / mpd` 标记为 **直播流 / 流媒体**，并可预览 m3u8 文本内容 |
 | 电子书嗅探 | 识别 `pdf epub mobi azw / azw3 chm djvu fb2 cbz / cbr lit ...`（无扩展名时可凭 `%PDF` 等魔数兜底） |
-| 手机抓包 | **USB 一线连**：内置 adb 引导（一键下载官方 platform-tools / 手动指定 adb.exe），一键建立 `adb reverse` 反向隧道并把手机全局 HTTP 代理设为 `127.0.0.1:<端口>`，无需连同一 WiFi、不怕路由器 AP 隔离、电脑换 IP 也不用重配；可把根证书一键推送到手机下载目录；断开 / 退出应用时自动恢复手机代理 |
+| 手机抓包 | **USB 一线连**：内置 adb 引导（一键下载官方 platform-tools / 手动指定 adb.exe），一键建立 `adb reverse` 反向隧道并把手机全局 HTTP 代理设为 `127.0.0.1:<端口>`，无需连同一 WiFi、不怕路由器 AP 隔离、电脑换 IP 也不用重配；可把根证书一键推送到手机下载目录；root 机可一键把证书写进**系统证书区**（`<hash>.0`）；断开 / 退出应用时自动恢复手机代理 |
+| 局域网抓包 | **同一 WiFi 免数据线**：额外开一个只做转发的端口 + 一个证书下载站，手机 / 平板 / 电视 / 模拟器把 HTTP 代理填成本机 IP 即可；手机上打开配置页就能下载证书（iOS 描述文件 / 安卓 `.crt` / 安卓系统证书 `<hash>.0`），不用再传文件；带 Windows 防火墙放行命令提示 |
 | 证书管理 | 一键安装根证书到当前用户「受信任的根证书颁发机构」（`certutil -user`，需在系统弹窗点“是”）、卸载、导出 `.crt` |
 | 系统托盘 | 点击窗口关闭按钮时隐藏到任务栏通知区域（角标），抓包 / 转发继续后台运行；左键单击托盘图标恢复窗口，右键菜单可显示主窗口或退出 SniffKit；首次隐藏会冒泡提示 |
 | 其他 | 分类计数标签（全部 / 图片 / 视频 / 电子书 / JSON / 其他）、关键字过滤、复制当前筛选结果全部链接、一键清空 |
@@ -99,6 +100,31 @@ npm start            # 启动应用
 >
 > 关于 App 的 HTTPS：Android 7 起普通 App 默认只信任系统证书，**用户安装的 CA 只对浏览器类生效**。要抓 App 的 HTTPS 需要把证书放进系统证书区（root 后 `adb push` 到 `/system/etc/security/cacerts`），或用 LSPosed 的 TrustMeAlready / JustTrustMe 之类模块；微信、银行类 App 还有证书固定（pinning），即使装了系统证书也可能只看到 CONNECT 隧道。这是 Android 的安全设计，不是工具的问题。
 
+**root 机一键装系统证书**：面板第三步点 **「装进系统证书区（root）」**，程序会自动做 —— 用 `su` 取 root → 计算证书的 `subject_hash_old`（安卓要求文件名是 `<hash>.0`，名字错了系统直接忽略）→ 重新挂载 `/system` → 把证书写进 `/system/etc/security/cacerts/<hash>.0` 并 `chmod 644` → 校验写入结果。没有 root 会明确告诉你为什么做不了（Android 10+ 动态分区只读时，要用 Magisk 模块把证书挂进去）。
+
+### 6）局域网模式（同一 WiFi，不用数据线）
+
+![局域网抓包面板](docs/lan-panel.png)
+
+适合 **iPhone / iPad / 电视 / 模拟器 / 别人电脑** —— 这些设备没法用 adb 一线连：
+
+1. 手机和电脑连 **同一个 WiFi**；
+2. 界面右上角「手机」→ 切到 **「局域网（同 WiFi）」** 页签 → 点 **「开启局域网抓包」**（会额外开两个端口：转发端口 = 抓包端口+1，证书下载端口 = 抓包端口+2，抓包内核本身仍只监听 `127.0.0.1`）；
+3. 面板会给出 **代理地址**（本机 IP:端口）和 **配置页地址**，点「复制」；
+4. 手机上把 WiFi 的 HTTP 代理改成面板里的地址：
+   - **iPhone**：设置 → 无线局域网 → 点 WiFi 右侧 ⓘ → 配置代理 → 手动；
+   - **安卓**：长按已连 WiFi → 修改网络 → 高级选项 → 代理 → 手动；
+   - **模拟器 / 电视**：同样在它们的网络设置里填 HTTP 代理；
+5. 手机浏览器打开 **配置页地址** → 下载并安装证书：
+   - iOS 下的是 **描述文件**，装完还要去「设置 → 通用 → 关于本机 → 证书信任设置」把开关打开；
+   - 安卓下 `.crt` 装成用户证书（浏览器够用），App 的 HTTPS 仍要系统证书（root，见上一节）；
+6. 第一次开启时如果面板提示 **Windows 防火墙未放行**，按面板给的两行 `netsh` 命令，用「以管理员身份运行」的 PowerShell 执行一次即可（之后不用再执行）；
+7. 用完点 **「关闭局域网抓包」**：两个端口立刻释放，本机对局域网不再有任何监听。
+
+> 为什么用「中继端口 + 手机填代理」而不是让 whistle 直接监听 `0.0.0.0`：whistle 的监听地址只能在启动时决定，改一次就得重启内核（会话丢失、还要等十几秒）；中继按需开关，关掉即无暴露面。这也正是参考软件 HttpSpider「能抓手机」的做法 —— 它只是让 whistle 默认绑了全网卡，手机侧照样要手填代理 + 手装证书。
+>
+> 微信 / 小程序抓不到与工具无关：微信用自有 Mars 网络库，**不读系统代理**，自家流量走 **MMTLS 私有协议**，任何 HTTP 代理（Charles / Fiddler / whistle / HttpSpider）都解不开；小程序还会校验证书与签名。可行替代：用 **电脑版微信 + 全局抓包**（WinDivert 在网络层重定向，不依赖应用是否走代理）抓 `WeChatAppEx.exe` 的小程序请求 —— 部分云开发 / 云函数请求走 MMTLS，PC 端同样抓不到。
+
 ---
 
 ## 四、目录结构
@@ -111,7 +137,9 @@ sniffkit/
 │  ├─ whistle-core.js         编程式启动 whistle、取数、默认规则（流量转发）
 │  ├─ system-proxy.js         Windows 系统代理读写（reg.exe + WinINet 刷新）
 │  ├─ cert.js                 根证书查询 / 安装 / 卸载 / 导出（certutil -user）
-│  ├─ adb.js                  手机抓包：adb 发现/下载、设备列表、adb reverse 隧道、一键代理、证书推送
+│  ├─ adb.js                  手机抓包：adb 发现/下载、设备列表、adb reverse 隧道、一键代理、证书推送、系统证书写入
+│  ├─ lan.js                  局域网模式：TCP 中继（0.0.0.0 → 127.0.0.1）与证书下载站（crt/pem/mobileconfig/<hash>.0）
+│  ├─ certhash.js             证书 subject_hash_old（安卓系统证书文件名，与 openssl 一致）
 │  ├─ global-capture.js       WinDivert 全局抓包（koffi 调 DLL，重定向 + 回程还原）
 │  ├─ sniff.js                资源分类（扩展名 / MIME / 魔数）与记录构建
 │  └─ smoke.js                端到端冒烟测试（SNIFFKIT_SMOKE=1 时启用）
@@ -120,8 +148,8 @@ sniffkit/
 │  ├─ style.css               浅色主题样式（对齐 ChalkLee 设计语言）
 │  └─ main.js / index.html
 ├─ bin/                       WinDivert.dll / WinDivert64.sys（来自开源 WinDivert 2.2）
-├─ scripts/                   自测脚本（test-core / test-global-logic / test-sysproxy / run-smoke）
-├─ docs/screenshot.png        界面截图
+├─ scripts/                   自测脚本（test-core / test-global-logic / test-adb / test-lan / run-smoke）
+├─ docs/screenshot.png        界面截图（含 phone-panel.png / lan-panel.png）
 ├─ .github/workflows/build.yml  GitHub Actions：自动构建 Windows 安装包
 └─ dist/                      Vue 构建产物（npm run build 生成）
 ```
@@ -140,6 +168,8 @@ sniffkit/
         whistle 会话数据 ──轮询 getData/getItem──▶ 主进程 sniff.js 分类 ──IPC──▶ Vue 界面
         whistle 默认规则 * proxy://host:port ──▶ 上游抓包工具（流量转发）
         手机 ──USB/adb reverse──▶ 本机 127.0.0.1:8899（无需同一 WiFi）
+        手机/平板/电视 ──WiFi 代理──▶ 0.0.0.0:8900（中继）──▶ 127.0.0.1:8899
+        手机浏览器 ──▶ 0.0.0.0:8901（证书下载站：crt / mobileconfig / <hash>.0）
 ```
 
 - **whistle**（MIT）：HTTP/HTTPS/HTTP2/WebSocket 代理、证书签发、会话记录，直接以 npm 依赖嵌入主进程；
@@ -159,6 +189,7 @@ npm run smoke    # 启动真实 Electron 窗口做端到端冒烟（含界面、
 - `scripts/test-core.js`：本地起测试站点，经 whistle 发起 html / json / png / m3u8 / mp4 / pdf / epub 请求，断言分类、缩略图、文本预览、POST 请求体，并起第二个 whistle 实例验证「流量转发」上游收到请求；
 - `scripts/test-global-logic.js`：构造 IPv4/TCP 包模拟 WinDivert 收发，验证 SYN/数据包目的地址改写、回程包源地址还原、本进程连接放行、IPv6 放行、旧连接放行等；
 - `scripts/test-adb.js`：`adb devices -l` 输出解析、设备状态文案、adb 路径持久化、无设备 / 无 adb 时的错误码与中文提示、退出清理安全性；
+- `scripts/test-lan.js`：本机网卡枚举、证书 `subject_hash_old` 与 `openssl x509 -subject_hash_old` 交叉校验、证书站各路由（配置页 / DER / PEM / iOS 描述文件内嵌证书 / `<hash>.0` 文件名）内容正确性、TCP 中继连通与端口释放；
 - `scripts/test-sysproxy.js`：验证系统代理开启后目标指向 `127.0.0.1:<port>`，关闭后完整恢复原值；
 - `scripts/run-smoke.js`：驱动真实窗口，校验渲染层行数、分类筛选、图片详情预览、工具栏按钮、状态条等，并产出 `scripts/smoke.png`。
 
@@ -168,7 +199,7 @@ npm run smoke    # 启动真实 Electron 窗口做端到端冒烟（含界面、
 
 1. **全局抓包需管理员权限**：WinDivert 驱动加载需要管理员令牌；非管理员时界面会给出提示与「以管理员身份重启」按钮；
 2. 全局模式目前只处理 **IPv4 + TCP 80/443**，IPv6 与其它端口不拦截；Whistle 侧对无 SNI / 无 Host 的直连 IP 请求只能按 `127.0.0.1` 处理；
-3. HTTPS 解密依赖根证书：Windows 侧可一键安装；手机侧仅支持 **Android（USB/adb）**，证书需手动在系统设置里确认安装，iOS 暂未提供（iOS 需描述文件 + 手动开启完全信任）；Android 7+ 抓 App 的 HTTPS 仍需系统级证书（root / LSPosed）；
+3. HTTPS 解密依赖根证书：Windows 侧可一键安装；手机侧 **Android 支持用户证书（浏览器）与系统证书（root 一键写入）**，**iOS 现在也能装**（局域网模式里下描述文件，装完要在「证书信任设置」手动打开）；微信 / 小程序因 MMTLS 私有协议与证书固定，任何 HTTP 代理方案都抓不到明文，需改用电脑版微信 + 全局抓包；
 4. 未包含资源下载器（m3u8 合并、ffmpeg 转码）与投屏 —— 当前提供复制链接 / 浏览器打开，后续可按需追加；
 5. 安装包由 GitHub Actions 自动构建（见下方「八、打包与自动构建」），本地也可执行 `npm run dist`；
 6. 仅支持 Windows。

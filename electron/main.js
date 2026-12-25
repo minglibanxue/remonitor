@@ -17,6 +17,7 @@ const systemProxy = require('./system-proxy');
 const cert = require('./cert');
 const globalCapture = require('./global-capture');
 const adb = require('./adb');
+const lan = require('./lan');
 const { buildRecord, toListItem } = require('./sniff');
 const { createAppTray, getWindowIconPath } = require('./tray');
 
@@ -42,6 +43,21 @@ const state = {
     devices: [],
     lastError: '',
     warning: '',
+  },
+  // 局域网模式（同一 WiFi 下抓手机 / 平板 / 电视 / 模拟器）
+  lan: {
+    enabled: false,
+    relayPort: 0,
+    certPort: 0,
+    ips: [],
+    proxyAddress: '',
+    guideUrl: '',
+    certUrl: '',
+    mobileconfigUrl: '',
+    certHash: '',
+    firewall: '',
+    firewallCommands: [],
+    lastError: '',
   },
 };
 
@@ -170,6 +186,60 @@ async function cleanupStalePhone() {
     }
   } catch (e) { /* 设备可能已拔掉，忽略 */ }
   clearPhoneState();
+}
+
+/** 局域网模式需要的入站放行命令（非管理员时给用户自己执行的命令） */
+function firewallCommands(ports) {
+  return ports.map((p) => 'netsh advfirewall firewall add rule name="SniffKit ' + p + '" dir=in action=allow protocol=TCP localport=' + p);
+}
+
+/**
+ * 放行局域网入站端口：Windows 默认防火墙会拦掉手机发来的连接。
+ * 需要管理员权限，非管理员时把命令返回给界面，让用户右键管理员执行。
+ */
+function ensureFirewall(ports) {
+  const commands = firewallCommands(ports);
+  if (!state.isAdmin) return { ok: false, code: 'NEED_ADMIN', commands };
+  const failed = [];
+  for (const p of ports) {
+    try {
+      execFileSync('netsh', [
+        'advfirewall', 'firewall', 'add', 'rule',
+        'name=SniffKit ' + p, 'dir=in', 'action=allow', 'protocol=TCP', 'localport=' + String(p),
+      ], { windowsHide: true, stdio: 'ignore' });
+    } catch (e) {
+      failed.push(p);
+    }
+  }
+  return { ok: failed.length === 0, failed, commands, code: failed.length ? 'FAILED' : '' };
+}
+
+function removeFirewall(ports) {
+  if (!state.isAdmin) return;
+  for (const p of ports) {
+    try {
+      execFileSync('netsh', [
+        'advfirewall', 'firewall', 'delete', 'rule', 'name=SniffKit ' + p,
+      ], { windowsHide: true, stdio: 'ignore' });
+    } catch (e) { /* ignore */ }
+  }
+}
+
+function resetLanState() {
+  state.lan = {
+    enabled: false,
+    relayPort: 0,
+    certPort: 0,
+    ips: state.lan.ips || [],
+    proxyAddress: '',
+    guideUrl: '',
+    certUrl: '',
+    mobileconfigUrl: '',
+    certHash: '',
+    firewall: '',
+    firewallCommands: [],
+    lastError: '',
+  };
 }
 
 function sendBatch(list) {
@@ -539,6 +609,87 @@ function registerIpc() {
     }
   });
 
+  ipcMain.handle('phone:push-system-cert', async () => {
+    try {
+      const r = await adb.pushSystemCert({ certPath: whistleCore.getCertPath(), serial: state.phone.serial });
+      return { ok: true, info: r };
+    } catch (e) {
+      return { ok: false, code: e.code || '', message: String(e.message || e) };
+    }
+  });
+
+  // ── 局域网模式（同 WiFi 抓手机 / 平板 / 电视 / 模拟器）───────────────────
+  ipcMain.handle('lan:status', async () => {
+    const ips = lan.listIPv4();
+    state.lan.ips = ips;
+    return { ok: true, lan: Object.assign({}, state.lan, lan.getStatus()), ips };
+  });
+
+  ipcMain.handle('lan:enable', async () => {
+    try {
+      if (!whistleCore.isStarted()) throw new Error('抓包内核尚未就绪，请稍候几秒后重试');
+      const targetPort = whistleCore.getPort();
+      const ips = lan.listIPv4();
+      state.lan.ips = ips;
+      if (!ips.length) throw new Error('没有找到局域网地址：请先连上 WiFi 或插上网线');
+      const ip = ips[0].address;
+
+      const relay = await lan.startRelay({ targetPort, port: targetPort + 1 });
+      const certSrv = await lan.startCertServer({
+        certPath: whistleCore.getCertPath(),
+        proxyHost: ip,
+        proxyPort: relay.port,
+        port: relay.port + 1,
+      });
+
+      const fw = ensureFirewall([relay.port, certSrv.port]);
+      state.lan = {
+        enabled: true,
+        relayPort: relay.port,
+        certPort: certSrv.port,
+        ips,
+        proxyAddress: ip + ':' + relay.port,
+        guideUrl: 'http://' + ip + ':' + certSrv.port + '/',
+        certUrl: 'http://' + ip + ':' + certSrv.port + '/cert/root.crt',
+        mobileconfigUrl: 'http://' + ip + ':' + certSrv.port + '/cert/sniffkit.mobileconfig',
+        certHash: (certSrv.cert && certSrv.cert.hash) || '',
+        firewall: fw.ok ? 'ok' : (fw.code || 'FAILED'),
+        firewallCommands: fw.commands || [],
+        lastError: '',
+      };
+      pushState();
+      return { ok: true, lan: state.lan, firewall: fw };
+    } catch (e) {
+      state.lan.lastError = String(e.message || e);
+      try { await lan.stopAll(); } catch (err) { /* ignore */ }
+      state.lan.enabled = false;
+      state.lan.relayPort = 0;
+      state.lan.certPort = 0;
+      pushState();
+      return { ok: false, message: state.lan.lastError, lan: state.lan };
+    }
+  });
+
+  ipcMain.handle('lan:disable', async () => {
+    const ports = [state.lan.relayPort, state.lan.certPort].filter(Boolean);
+    try { await lan.stopAll(); } catch (e) { /* ignore */ }
+    removeFirewall(ports);
+    resetLanState();
+    pushState();
+    return { ok: true, lan: state.lan };
+  });
+
+  ipcMain.handle('lan:preview', async () => {
+    if (!state.lan.guideUrl) return { ok: false, message: '局域网模式尚未开启' };
+    const local = 'http://127.0.0.1:' + state.lan.certPort + '/';
+    try {
+      await shell.openExternal(local);
+      return { ok: true, url: local };
+    } catch (e) {
+      return { ok: false, message: String(e.message || e) };
+    }
+  });
+
   ipcMain.handle('sessions:clear', async () => {
     records.clear();
     pendingSince.clear();
@@ -702,6 +853,8 @@ if (!gotLock) {
     try { appTray && appTray.destroy(); } catch (e) { /* ignore */ }
     appTray = null;
     try { globalCapture.stop(); } catch (e) { /* ignore */ }
+    // 关闭局域网中继与证书站，避免退出后还占着端口
+    try { lan.stopAll(); } catch (e) { /* ignore */ }
     // 手机代理必须同步恢复：否则退出后手机还指向已关闭的本机代理，表现为整机断网
     try {
       const saved = state.phone.connected

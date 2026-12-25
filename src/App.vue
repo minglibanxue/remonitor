@@ -258,11 +258,20 @@
     <div v-if="phoneOpen" class="modal-mask" @click.self="closePhone">
       <div class="modal-card">
         <div class="modal-head">
-          <div class="modal-title">手机抓包<span class="modal-sub">USB 数据线 · 自动配置代理</span></div>
+          <div class="modal-title">
+            手机抓包
+            <span class="modal-sub">{{ phoneTab === 'usb' ? 'USB 数据线 · 自动配置代理' : '同一 WiFi · 局域网代理' }}</span>
+          </div>
           <button class="modal-close" title="关闭" @click="closePhone">×</button>
         </div>
 
         <div class="modal-body">
+          <div class="mode-tabs">
+            <button class="mode-tab" :class="{ active: phoneTab === 'usb' }" @click="switchPhoneTab('usb')">USB 数据线</button>
+            <button class="mode-tab" :class="{ active: phoneTab === 'lan' }" @click="switchPhoneTab('lan')">局域网（同 WiFi）</button>
+          </div>
+
+          <template v-if="phoneTab === 'usb'">
           <div class="phone-status" :class="state.phone.connected ? 'on' : (state.phone.adbFound ? 'idle' : 'bad')">
             <span class="ps-dot"></span>
             <span v-if="state.phone.connected">
@@ -320,15 +329,88 @@
               <button class="btn primary" v-if="!state.phone.connected" :disabled="phoneBusy.connect || !state.proxyReady" @click="connectPhone">连接手机</button>
               <button class="btn" v-else :disabled="phoneBusy.connect" @click="disconnectPhone">断开手机</button>
               <button class="btn" :disabled="phoneBusy.cert" @click="pushCert">推送证书到手机</button>
+              <button class="btn ghost" :disabled="phoneBusy.sysCert" @click="pushSystemCert" title="需要手机已 root">
+                {{ phoneBusy.sysCert ? '写入中…' : '装进系统证书区（root）' }}
+              </button>
             </div>
             <div class="phone-warn" v-if="state.phone.lastError">{{ state.phone.lastError }}</div>
             <div class="phone-warn warn-soft" v-if="state.phone.warning">{{ state.phone.warning }}</div>
+            <div class="syscert-ok" v-if="sysCertDone">{{ sysCertDone }}</div>
           </div>
 
           <div class="phone-note">
             手机流量经 USB 隧道进入本机抓包内核，抓到的请求与电脑的混在同一列表，用搜索框按域名过滤即可。<br />
             Android 7+ 上普通 App 默认不信任用户安装的证书（浏览器可以）：要抓 App 的 HTTPS 需把证书装进系统证书区（root 或 LSPosed 模块），属系统限制。
           </div>
+          </template>
+
+          <template v-else>
+            <div class="phone-status" :class="state.lan.enabled ? 'on' : 'idle'">
+              <span class="ps-dot"></span>
+              <span v-if="state.lan.enabled">已开启 · 手机代理填 {{ state.lan.proxyAddress }}</span>
+              <span v-else>未开启：开启后手机连同一个 WiFi、把代理指向本机即可抓包</span>
+            </div>
+
+            <div class="phone-section">
+              <div class="phone-section-head"><span>第一步 · 开启局域网抓包</span></div>
+              <div class="phone-actions">
+                <button class="btn primary" v-if="!state.lan.enabled" :disabled="phoneBusy.lan || !state.proxyReady" @click="enableLan">开启局域网抓包</button>
+                <button class="btn" v-else :disabled="phoneBusy.lan" @click="disableLan">关闭局域网抓包</button>
+                <button class="btn ghost" v-if="state.lan.enabled" @click="previewGuide">在本机预览配置页</button>
+              </div>
+              <div class="phone-warn" v-if="state.lan.lastError">{{ state.lan.lastError }}</div>
+            </div>
+
+            <template v-if="state.lan.enabled">
+              <div class="phone-section">
+                <div class="phone-section-head"><span>第二步 · 手机 WiFi 里填代理</span></div>
+                <div class="lan-row">
+                  <span class="lan-label">代理服务器</span>
+                  <code class="lan-val">{{ state.lan.proxyAddress }}</code>
+                  <button class="btn small ghost" @click="copyText(state.lan.proxyAddress)">复制</button>
+                </div>
+                <ol class="steps">
+                  <li>iPhone：设置 → 无线局域网 → 点当前 WiFi 右侧 ⓘ → 配置代理 → 手动 → 填上面的地址</li>
+                  <li>安卓：长按已连 WiFi → 修改网络 → 高级选项 → 代理 → 手动 → 填上面的地址</li>
+                  <li>模拟器 / 电视 / 平板：同样在它们的网络设置里填 HTTP 代理</li>
+                </ol>
+                <div class="lan-ips" v-if="state.lan.ips.length">
+                  <span class="lan-label">本机网卡</span>
+                  <span v-for="ip in state.lan.ips" :key="ip.address" class="lan-ip" :class="{ virtual: ip.virtual }">
+                    {{ ip.address }}<em>{{ ip.name }}</em>
+                  </span>
+                </div>
+              </div>
+
+              <div class="phone-section">
+                <div class="phone-section-head"><span>第三步 · 手机上装证书</span></div>
+                <div class="lan-row">
+                  <span class="lan-label">配置页</span>
+                  <code class="lan-val">{{ state.lan.guideUrl }}</code>
+                  <button class="btn small ghost" @click="copyText(state.lan.guideUrl)">复制</button>
+                </div>
+                <div class="lan-row">
+                  <span class="lan-label">iOS 描述文件</span>
+                  <code class="lan-val">{{ state.lan.mobileconfigUrl }}</code>
+                  <button class="btn small ghost" @click="copyText(state.lan.mobileconfigUrl)">复制</button>
+                </div>
+                <div class="phone-note" style="margin-top:10px">
+                  手机浏览器打开配置页 → 下载并安装证书。iPhone 装完还要去「设置 → 通用 → 关于本机 → 证书信任设置」把开关打开；安卓用户证书只对浏览器有效，App 的 HTTPS 仍需系统证书（root）。
+                </div>
+              </div>
+
+              <div class="phone-warn warn-soft" v-if="state.lan.firewall && state.lan.firewall !== 'ok'">
+                Windows 防火墙可能会拦掉手机发来的连接。用「以管理员身份运行」的 PowerShell 执行下面命令（执行一次即可，之后不用再执行）：
+                <div class="fw-cmd" v-for="c in state.lan.firewallCommands" :key="c"><code>{{ c }}</code></div>
+                <button class="btn small ghost" @click="copyText(state.lan.firewallCommands.join('\r\n'))">复制全部命令</button>
+              </div>
+            </template>
+
+            <div class="phone-note">
+              局域网模式在本机额外开两个端口：转发端口（{{ state.lan.relayPort || '抓包端口+1' }}）和证书下载端口（{{ state.lan.certPort || '抓包端口+2' }}），抓包内核本身仍只监听 127.0.0.1，关闭即全部撤掉。<br />
+              微信 / 小程序抓不到是协议限制：微信用自有 Mars 网络库，不读系统代理，自家流量是 MMTLS 私有协议，任何 HTTP 代理软件都解不开。要抓小程序请用电脑版微信配合「全局抓包」。
+            </div>
+          </template>
         </div>
       </div>
     </div>
@@ -394,6 +476,11 @@ const state = ref({
     connected: false, serial: '', model: '', port: 0,
     adbFound: false, adbPath: '', devices: [], lastError: '', warning: '',
   },
+  lan: {
+    enabled: false, relayPort: 0, certPort: 0, ips: [],
+    proxyAddress: '', guideUrl: '', certUrl: '', mobileconfigUrl: '', certHash: '',
+    firewall: '', firewallCommands: [], lastError: '',
+  },
 });
 
 const sessions = ref([]);
@@ -412,19 +499,93 @@ const listBodyRef = ref(null);
 
 // ── 手机抓包面板 ────────────────────────────────────────────────────────────
 const phoneOpen = ref(false);
+const phoneTab = ref('usb');
 const phoneSerial = ref('');
 const phoneProgress = ref('');
-const phoneBusy = reactive({ devices: false, connect: false, cert: false, adb: false });
+const sysCertDone = ref('');
+const phoneBusy = reactive({ devices: false, connect: false, cert: false, adb: false, sysCert: false, lan: false });
 let offPhoneProgress = null;
 
 async function openPhone() {
   phoneOpen.value = true;
-  await refreshDevices();
+  if (phoneTab.value === 'lan') await refreshLan();
+  else await refreshDevices();
 }
 
 function closePhone() {
   phoneOpen.value = false;
   phoneProgress.value = '';
+}
+
+async function switchPhoneTab(tab) {
+  phoneTab.value = tab;
+  if (tab === 'lan') await refreshLan();
+  else await refreshDevices();
+}
+
+async function refreshLan() {
+  try {
+    const r = await api.lanStatus();
+    if (r && r.lan) state.value = Object.assign({}, state.value, { lan: r.lan });
+  } catch (e) { /* ignore */ }
+}
+
+function copyText(text) {
+  const t = String(text == null ? '' : text);
+  if (!t) return;
+  api.copy(t);
+  notify('已复制：' + (t.length > 48 ? t.slice(0, 48) + '…' : t), 'success', 2200);
+}
+
+async function enableLan() {
+  if (phoneBusy.lan) return;
+  phoneBusy.lan = true;
+  try {
+    const r = await api.lanEnable();
+    if (r.ok) {
+      notify('局域网抓包已开启：手机代理填 ' + r.lan.proxyAddress, 'success', 5200);
+      if (r.lan.firewall && r.lan.firewall !== 'ok') {
+        notify('提示：Windows 防火墙未放行，手机可能连不上，见面板里的命令', 'info', 6000);
+      }
+    } else {
+      notify('开启失败：' + (r.message || '未知错误'), 'error', 6000);
+    }
+  } finally {
+    phoneBusy.lan = false;
+  }
+}
+
+async function disableLan() {
+  if (phoneBusy.lan) return;
+  phoneBusy.lan = true;
+  try {
+    const r = await api.lanDisable();
+    if (r.ok) notify('已关闭局域网抓包（端口已释放）', 'success');
+  } finally {
+    phoneBusy.lan = false;
+  }
+}
+
+async function previewGuide() {
+  const r = await api.lanPreview();
+  if (!r.ok) notify(r.message || '预览失败', 'error');
+}
+
+async function pushSystemCert() {
+  if (phoneBusy.sysCert) return;
+  phoneBusy.sysCert = true;
+  sysCertDone.value = '';
+  try {
+    const r = await api.phonePushSystemCert();
+    if (r.ok) {
+      sysCertDone.value = '已写入系统证书：' + r.info.path + '（重启手机或在「设置 → 安全 → 信任的凭据 → 系统」里确认）';
+      notify('系统证书写入成功：' + r.info.name, 'success', 6000);
+    } else {
+      notify('写入失败：' + (r.message || ''), 'error', 9000);
+    }
+  } finally {
+    phoneBusy.sysCert = false;
+  }
 }
 
 async function refreshDevices() {

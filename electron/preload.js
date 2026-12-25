@@ -26,8 +26,15 @@ contextBridge.exposeInMainWorld('sniffkit', {
   phoneConnect: (serial) => ipcRenderer.invoke('phone:connect', { serial }),
   phoneDisconnect: () => ipcRenderer.invoke('phone:disconnect'),
   phonePushCert: () => ipcRenderer.invoke('phone:push-cert'),
+  phonePushSystemCert: () => ipcRenderer.invoke('phone:push-system-cert'),
   phoneSetupAdb: () => ipcRenderer.invoke('phone:setup-adb'),
   phoneChooseAdb: () => ipcRenderer.invoke('phone:choose-adb'),
+
+  // 局域网模式（同一 WiFi 抓手机/平板/电视/模拟器）
+  lanStatus: () => ipcRenderer.invoke('lan:status'),
+  lanEnable: () => ipcRenderer.invoke('lan:enable'),
+  lanDisable: () => ipcRenderer.invoke('lan:disable'),
+  lanPreview: () => ipcRenderer.invoke('lan:preview'),
   onPhoneProgress: (cb) => {
     const fn = (_e, p) => cb(p);
     ipcRenderer.on('phone:progress', fn);

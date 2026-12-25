@@ -218,7 +218,60 @@ exports.run = async function ({ app, mainWindow, records, whistleCore, state, gl
     out.phoneWarn = phoneWarn;
     check('无设备时连接手机给出明确提示', phoneWarn.stillOpen && /adb|手机|设备|抓包内核/.test(phoneWarn.text), JSON.stringify(phoneWarn).slice(0, 200));
 
-    // 面板截图（用于文档）
+    // ── 局域网模式（同一 WiFi 抓手机/平板/电视/模拟器）──
+    await mainWindow.webContents.executeJavaScript(`(function(){
+      const t = Array.from(document.querySelectorAll('.mode-tab')).find(x => x.textContent.includes('局域网'));
+      t && t.click();
+      return !!t;
+    })()`);
+    await sleep(900);
+    const lanTab = await mainWindow.webContents.executeJavaScript(`(function(){
+      const t = document.querySelector('.mode-tab.active');
+      const s = document.querySelector('.modal-card .phone-status');
+      return { tab: t ? t.textContent.trim() : '', status: s ? s.textContent.replace(/\\s+/g,' ').trim() : '' };
+    })()`);
+    out.lanTab = lanTab;
+    check('手机面板可切到「局域网」页签', /局域网/.test(lanTab.tab), JSON.stringify(lanTab));
+
+    await mainWindow.webContents.executeJavaScript(`(function(){
+      const b = Array.from(document.querySelectorAll('.modal-card .btn')).find(x => x.textContent.includes('开启局域网抓包'));
+      b && b.click();
+      return !!b;
+    })()`);
+    await sleep(2500);
+    check('开启局域网抓包后主进程状态为已开启', state.lan.enabled === true, JSON.stringify({ enabled: state.lan.enabled, err: state.lan.lastError }));
+    check('给出了手机可填的代理地址', /^\d{1,3}(\.\d{1,3}){3}:\d+$/.test(state.lan.proxyAddress || ''), state.lan.proxyAddress);
+    check('证书站端口与中继端口不同', state.lan.certPort > 0 && state.lan.certPort !== state.lan.relayPort, state.lan.relayPort + '/' + state.lan.certPort);
+    if (state.lan.firewall && state.lan.firewall !== 'ok') {
+      check('非管理员时给出防火墙放行命令', Array.isArray(state.lan.firewallCommands) && state.lan.firewallCommands.length >= 2, state.lan.firewall);
+    }
+    const lanUi = await mainWindow.webContents.executeJavaScript(`(function(){
+      const rows = Array.from(document.querySelectorAll('.lan-row .lan-val')).map(x => x.textContent.trim());
+      return { rows, hasCopy: !!document.querySelector('.lan-row .btn') };
+    })()`);
+    out.lanUi = lanUi;
+    check('界面上展示了代理地址和证书地址', lanUi.rows.length >= 2 && lanUi.rows.some((r) => /^\d+\./.test(r)), JSON.stringify(lanUi));
+
+    const lanShot = path.join(__dirname, '..', 'scripts', 'smoke-lan.png');
+    const lanPng = await mainWindow.webContents.capturePage();
+    fs.writeFileSync(lanShot, lanPng.toPNG());
+    check('局域网面板截图已保存', fs.existsSync(lanShot), lanShot);
+
+    await mainWindow.webContents.executeJavaScript(`(function(){
+      const b = Array.from(document.querySelectorAll('.modal-card .btn')).find(x => x.textContent.includes('关闭局域网抓包'));
+      b && b.click();
+      return !!b;
+    })()`);
+    await sleep(2000);
+    check('关闭局域网抓包后端口已释放', state.lan.enabled === false && !state.lan.relayPort, JSON.stringify({ enabled: state.lan.enabled, relay: state.lan.relayPort }));
+
+    // 面板截图（用于文档）：切回 USB 页签再截
+    await mainWindow.webContents.executeJavaScript(`(function(){
+      const t = Array.from(document.querySelectorAll('.mode-tab')).find(x => x.textContent.includes('USB'));
+      t && t.click();
+      return !!t;
+    })()`);
+    await sleep(500);
     const phoneShot = path.join(__dirname, '..', 'scripts', 'smoke-phone.png');
     const phonePng = await mainWindow.webContents.capturePage();
     fs.writeFileSync(phoneShot, phonePng.toPNG());

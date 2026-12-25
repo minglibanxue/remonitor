@@ -23,6 +23,7 @@ const { execFile, spawnSync } = require('child_process');
 const { promisify } = require('util');
 
 const execFileAsync = promisify(execFile);
+const certhash = require('./certhash');
 
 const ADB_TIMEOUT = 30000;
 // 官方源 + 中国大陆可访问的镜像（dl.google.com 在国内常被墙）
@@ -313,6 +314,115 @@ function disconnectSync(opts) {
   return ok;
 }
 
+/**
+ * 是否已获得 root：先试 `su -c id`，再试 `adb root`（模拟器 / userdebug 系统）
+ * 返回 { rooted, method, detail }
+ */
+async function isRooted(serial) {
+  const probe = async () => {
+    try {
+      const r = await runAdb(['-s', serial, 'shell', 'su', '-c', 'id']);
+      const out = String(r.stdout || '').trim();
+      if (/uid=0/.test(out)) return out;
+    } catch (e) { /* 没有 su */ }
+    return '';
+  };
+  let out = await probe();
+  if (out) return { rooted: true, method: 'su', detail: out };
+  try {
+    const r = await runAdb(['-s', serial, 'root']);
+    const msg = (String(r.stdout || '') + String(r.stderr || '')).trim();
+    if (/restarting adb as root|cannot run as root|already running as root/i.test(msg)) {
+      await new Promise((res) => setTimeout(res, 1500));
+      out = await probe();
+      if (out) return { rooted: true, method: 'adb root', detail: out };
+      return { rooted: false, method: 'adb root', detail: msg };
+    }
+    return { rooted: false, method: '', detail: msg };
+  } catch (e) {
+    return { rooted: false, method: '', detail: String(e.message || e) };
+  }
+}
+
+/**
+ * 把根证书装进安卓「系统证书区」（/system/etc/security/cacerts/<hash>.0）
+ *
+ * Android 7 起 App 默认只信任系统证书，用户证书对 App 无效，所以要写系统区（需要 root）。
+ * 文件名必须是 OpenSSL subject_hash_old，名字错了系统会直接忽略这个证书。
+ */
+async function pushSystemCert(opts) {
+  const certPath = (opts && opts.certPath) || '';
+  if (!certPath || !isFile(certPath)) throw new Error('根证书尚未生成，请等待抓包内核就绪');
+  const devices = await listDevices();
+  const dev = pickDevice(devices, opts && opts.serial);
+  const serial = dev.serial;
+
+  const info = certhash.inspect(fs.readFileSync(certPath));
+  const name = info.fileName; // <hash>.0
+  const tmpRemote = '/data/local/tmp/' + name;
+  const sysDir = '/system/etc/security/cacerts';
+  const steps = [];
+
+  const root = await isRooted(serial);
+  if (!root.rooted) {
+    const err = new Error(
+      '这台手机没有 root（su 不可用）：Android 7 起 App 只信任系统证书，没有 root 无法写入系统证书区。'
+      + '可以改用「浏览器 / App 自带 WebView」这类信任用户证书的场景，或使用 App 的 debug 包、LSPosed 模块。'
+    );
+    err.code = 'NO_ROOT';
+    throw err;
+  }
+  steps.push('已获得 root（' + (root.method || 'su') + '）');
+
+  await runAdb(['-s', serial, 'push', certPath, tmpRemote]);
+  steps.push('证书已推送到 ' + tmpRemote);
+
+  const su = async (cmd) => {
+    const r = await runAdb(['-s', serial, 'shell', "su -c '" + String(cmd).replace(/'/g, "'\\''") + "'"]);
+    return (String(r.stdout || '') + String(r.stderr || '')).trim();
+  };
+
+  // 重新挂载成可写：不同 Android 版本挂载点不同，逐个试
+  let remounted = false;
+  for (const target of ['/system', '/']) {
+    try {
+      const out = await su('mount -o rw,remount ' + target + ' 2>&1');
+      if (!/denied|read-only|No such|not permitted|failed/i.test(out)) {
+        remounted = true;
+        steps.push('已重新挂载 ' + target + ' 为可写');
+        break;
+      }
+    } catch (e) { /* 试下一个 */ }
+  }
+  if (!remounted) {
+    // 有的系统用 mount -o remount,rw / 才生效，再试一次，失败也继续（可能本来就是可写）
+    try { await su('mount -o remount,rw / 2>&1'); } catch (e) { /* ignore */ }
+    steps.push('重新挂载未确认成功，继续尝试写入（Android 10+ 动态分区常见）');
+  }
+
+  const copyOut = await su(
+    'mkdir -p ' + sysDir + ' && cp ' + tmpRemote + ' ' + sysDir + '/' + name
+    + ' && chmod 644 ' + sysDir + '/' + name
+    + ' && chown root:root ' + sysDir + '/' + name
+    + ' && ls -l ' + sysDir + '/' + name
+  );
+  if (!new RegExp(name.replace('.', '\\.')).test(copyOut)) {
+    const err = new Error(
+      '写入系统证书区失败：' + (copyOut || '无输出')
+      + '。Android 10+ 的系统分区只读（动态分区），需要 Magisk 模块把证书挂进去。'
+    );
+    err.code = 'SYSTEM_WRITE_FAILED';
+    throw err;
+  }
+  steps.push('已写入 ' + sysDir + '/' + name);
+
+  // 尽量恢复只读，避免影响系统 OTA
+  try { await su('mount -o ro,remount /system 2>&1'); } catch (e) { /* ignore */ }
+  try { await runAdb(['-s', serial, 'shell', 'rm', '-f', tmpRemote]); } catch (e) { /* ignore */ }
+
+  return { serial, name, hash: info.hash, path: sysDir + '/' + name, steps, detail: copyOut };
+}
+
 /** 把根证书推到手机下载目录，并打开手机的「安全设置」页引导安装 */
 async function pushCert(opts) {
   const certPath = (opts && opts.certPath) || '';
@@ -415,6 +525,8 @@ module.exports = {
   disconnect,
   disconnectSync,
   pushCert,
+  isRooted,
+  pushSystemCert,
   downloadPlatformTools,
   candidatePaths,
   PLATFORM_TOOLS_URL,
