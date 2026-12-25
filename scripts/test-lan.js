@@ -93,7 +93,7 @@ function startBackend() {
   console.log('\n== 证书哈希 ==');
   const certPath = makeSelfSigned(path.join(TEST_DIR, 'ca')) || (process.env.SNIFFKIT_TEST_CERT || '');
   if (!certPath || !fs.existsSync(certPath)) {
-    check('生成/获取测试证书', false, '本机没有 openssl，可用 SNIFFKIT_TEST_CERT 指定一个 .crt/.pem');
+    console.log('  SKIP 本机没有 openssl，跳过证书哈希/证书站检查（可用 SNIFFKIT_TEST_CERT 指定一个 .crt/.pem）');
   } else {
     const buf = fs.readFileSync(certPath);
     const info = certhash.inspect(buf);
