@@ -9,13 +9,18 @@ const { execFileSync, spawn } = require('child_process');
 const DATA_DIR = path.join(app.getPath('userData'), 'sniffkit-data');
 process.env.WHISTLE_PATH = path.join(DATA_DIR, 'whistle');
 const SYS_PROXY_BACKUP = path.join(DATA_DIR, 'sysproxy-backup.json');
+// 手机连接状态：崩溃/强杀后下次启动要据此把手机代理恢复，否则手机会一直断网
+const PHONE_STATE_FILE = path.join(DATA_DIR, 'phone-state.json');
 
 const whistleCore = require('./whistle-core');
 const systemProxy = require('./system-proxy');
 const cert = require('./cert');
 const globalCapture = require('./global-capture');
+const adb = require('./adb');
 const { buildRecord, toListItem } = require('./sniff');
 const { createAppTray, getWindowIconPath } = require('./tray');
+
+adb.configure({ dataDir: DATA_DIR });
 
 // ── 状态 ────────────────────────────────────────────────────────────────────
 const state = {
@@ -26,6 +31,18 @@ const state = {
   forwarding: { on: false, target: '' },
   cert: { installed: false, subject: '', path: '' },
   isAdmin: false,
+  // 手机抓包（USB / adb reverse）
+  phone: {
+    connected: false,
+    serial: '',
+    model: '',
+    port: 0,
+    adbFound: false,
+    adbPath: '',
+    devices: [],
+    lastError: '',
+    warning: '',
+  },
 };
 
 let mainWindow = null;
@@ -117,6 +134,42 @@ async function refreshCertState() {
     subject: info ? info.subject : '',
     path: info ? info.path : '',
   };
+}
+
+// ── 手机（USB）抓包辅助 ─────────────────────────────────────────────────────
+function readPhoneState() {
+  try { return JSON.parse(fs.readFileSync(PHONE_STATE_FILE, 'utf8')) || null; } catch (e) { return null; }
+}
+
+function savePhoneState(obj) {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(PHONE_STATE_FILE, JSON.stringify(obj, null, 2));
+  } catch (e) { /* ignore */ }
+}
+
+function clearPhoneState() {
+  try { fs.unlinkSync(PHONE_STATE_FILE); } catch (e) { /* ignore */ }
+}
+
+async function refreshAdbState() {
+  const found = await adb.findAdb();
+  state.phone.adbFound = !!found;
+  state.phone.adbPath = found || '';
+  return found;
+}
+
+/** 上次异常退出时手机可能还挂着「代理指向已关闭的电脑」，启动时先恢复，避免手机断网 */
+async function cleanupStalePhone() {
+  const saved = readPhoneState();
+  if (!saved || !saved.serial) return;
+  try {
+    if (await refreshAdbState()) {
+      await adb.disconnect({ port: saved.port || 0, serial: saved.serial });
+      console.log('[SniffKit] 已恢复上次未清理的手机代理设置');
+    }
+  } catch (e) { /* 设备可能已拔掉，忽略 */ }
+  clearPhoneState();
 }
 
 function sendBatch(list) {
@@ -362,6 +415,130 @@ function registerIpc() {
     return { ok: true };
   });
 
+  // ── 手机抓包（USB / adb reverse）────────────────────────────────────────
+  ipcMain.handle('phone:status', async () => {
+    await refreshAdbState();
+    pushState();
+    return { ok: true, phone: currentState().phone };
+  });
+
+  ipcMain.handle('phone:list-devices', async () => {
+    try {
+      const found = await refreshAdbState();
+      if (!found) {
+        state.phone.devices = [];
+        state.phone.lastError = '';
+        pushState();
+        return {
+          ok: false,
+          code: 'ADB_MISSING',
+          message: '未找到 adb：可点击「下载并配置 adb」自动获取官方 platform-tools，或手动指定 adb.exe',
+          phone: currentState().phone,
+        };
+      }
+      const devices = await adb.listDevices();
+      state.phone.devices = devices;
+      state.phone.lastError = '';
+      pushState();
+      return { ok: true, devices, phone: currentState().phone };
+    } catch (e) {
+      state.phone.lastError = String(e.message || e);
+      pushState();
+      return { ok: false, code: e.code || '', message: state.phone.lastError, phone: currentState().phone };
+    }
+  });
+
+  ipcMain.handle('phone:connect', async (e, payload) => {
+    try {
+      if (!whistleCore.isStarted()) throw new Error('抓包内核尚未就绪，请稍候几秒后重试');
+      const wanted = String((payload && payload.serial) || state.phone.serial || '');
+      if (wanted) state.phone.serial = wanted;
+      const port = whistleCore.getPort();
+      const r = await adb.connect({ port, serial: wanted });
+      state.phone = Object.assign({}, state.phone, {
+        connected: true,
+        serial: r.serial,
+        model: r.model,
+        port,
+        warning: r.warning || '',
+        lastError: '',
+      });
+      savePhoneState({ serial: r.serial, port, model: r.model });
+      pushState();
+      return { ok: true, phone: currentState().phone, info: r };
+    } catch (e) {
+      state.phone.lastError = String(e.message || e);
+      pushState();
+      return { ok: false, code: e.code || '', message: state.phone.lastError, phone: currentState().phone };
+    }
+  });
+
+  ipcMain.handle('phone:disconnect', async () => {
+    const saved = readPhoneState() || {};
+    const port = state.phone.port || saved.port || whistleCore.getPort();
+    const serial = state.phone.serial || saved.serial || '';
+    let info = { ok: true, errors: [] };
+    try {
+      info = await adb.disconnect({ port, serial });
+    } catch (e) {
+      info = { ok: false, errors: [String(e.message || e)] };
+    }
+    state.phone = Object.assign({}, state.phone, {
+      connected: false, serial: '', model: '', port: 0, warning: '', lastError: '',
+    });
+    clearPhoneState();
+    pushState();
+    return { ok: true, phone: currentState().phone, info };
+  });
+
+  ipcMain.handle('phone:push-cert', async () => {
+    try {
+      const r = await adb.pushCert({ certPath: whistleCore.getCertPath(), serial: state.phone.serial });
+      return { ok: true, info: r };
+    } catch (e) {
+      return { ok: false, code: e.code || '', message: String(e.message || e) };
+    }
+  });
+
+  ipcMain.handle('phone:setup-adb', async () => {
+    const send = (p) => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('phone:progress', p);
+    };
+    try {
+      send({ stage: 'download', pct: 0, text: '正在下载官方 platform-tools…' });
+      const r = await adb.downloadPlatformTools((p) => send({
+        stage: 'download', pct: p.pct,
+        text: '正在下载 platform-tools… ' + p.pct + '%（约 12 MB）',
+      }));
+      send({ stage: 'done', pct: 100, text: 'adb 已就绪' });
+      await refreshAdbState();
+      pushState();
+      return { ok: true, path: r.path, phone: currentState().phone };
+    } catch (e) {
+      send({ stage: 'error', pct: 0, text: String(e.message || e) });
+      return { ok: false, message: String(e.message || e) };
+    }
+  });
+
+  ipcMain.handle('phone:choose-adb', async () => {
+    try {
+      const r = await dialog.showOpenDialog(mainWindow, {
+        title: '选择 adb.exe（platform-tools 目录下）',
+        properties: ['openFile'],
+        filters: [{ name: 'adb', extensions: ['exe'] }, { name: '所有文件', extensions: ['*'] }],
+      });
+      if (r.canceled || !r.filePaths || !r.filePaths[0]) return { ok: false, canceled: true };
+      adb.setAdbPath(r.filePaths[0]);
+      const found = await adb.findAdb(true);
+      await refreshAdbState();
+      pushState();
+      if (!found) return { ok: false, message: '该文件不是可用的 adb.exe，请选择 platform-tools 目录下的 adb.exe' };
+      return { ok: true, path: found, phone: currentState().phone };
+    } catch (e) {
+      return { ok: false, message: String(e.message || e) };
+    }
+  });
+
   ipcMain.handle('sessions:clear', async () => {
     records.clear();
     pendingSince.clear();
@@ -475,6 +652,11 @@ if (!gotLock) {
       await refreshCertState();
       pushState();
       console.log('[SniffKit] whistle started on 127.0.0.1:' + info.port);
+
+      // 手机抓包：探测 adb，并清理上次异常退出可能残留的手机代理
+      await refreshAdbState().catch(() => false);
+      cleanupStalePhone().catch(() => {});
+      pushState();
     } catch (e) {
       console.error('[SniffKit] whistle start failed', e);
       state.proxyReady = false;
@@ -520,6 +702,16 @@ if (!gotLock) {
     try { appTray && appTray.destroy(); } catch (e) { /* ignore */ }
     appTray = null;
     try { globalCapture.stop(); } catch (e) { /* ignore */ }
+    // 手机代理必须同步恢复：否则退出后手机还指向已关闭的本机代理，表现为整机断网
+    try {
+      const saved = state.phone.connected
+        ? { serial: state.phone.serial, port: state.phone.port }
+        : readPhoneState();
+      if (saved && saved.serial) {
+        adb.disconnectSync(saved);
+        clearPhoneState();
+      }
+    } catch (e) { /* ignore */ }
     try {
       if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
       if (stateTimer) { clearInterval(stateTimer); stateTimer = null; }

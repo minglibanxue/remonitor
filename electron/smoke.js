@@ -190,6 +190,46 @@ exports.run = async function ({ app, mainWindow, records, whistleCore, state, gl
     await sleep(600);
     check('关闭转发后规则已清除', whistleCore.getForward() === '', whistleCore.getForward());
 
+    // ── 手机抓包面板（USB / adb reverse）──
+    const hasPhoneChip = await mainWindow.webContents.executeJavaScript(`!!document.querySelector('.chip.chip-act')`);
+    check('顶栏存在「手机」入口', hasPhoneChip, '');
+    await mainWindow.webContents.executeJavaScript(`(function(){ var b = document.querySelector('.chip.chip-act'); b && b.click(); return !!b; })()`);
+    await sleep(900);
+    const modalInfo = await mainWindow.webContents.executeJavaScript(`(function(){
+      const card = document.querySelector('.modal-card');
+      const title = card ? card.querySelector('.modal-title').textContent.trim() : '';
+      const status = card ? card.querySelector('.phone-status').textContent.replace(/\\s+/g,' ').trim() : '';
+      return { open: !!card, title, status };
+    })()`);
+    out.phonePanel = modalInfo;
+    check('点击后打开手机抓包面板', modalInfo.open && /手机抓包/.test(modalInfo.title), JSON.stringify(modalInfo));
+
+    // 无手机/无 adb 时点击「连接手机」，应给出可读提示而不是崩溃
+    await mainWindow.webContents.executeJavaScript(`(function(){
+      const b = Array.from(document.querySelectorAll('.modal-card .btn')).find(x => x.textContent.includes('连接手机'));
+      b && b.click();
+      return !!b;
+    })()`);
+    await sleep(6000);
+    const phoneWarn = await mainWindow.webContents.executeJavaScript(`(function(){
+      const w = document.querySelector('.phone-warn');
+      return { text: w ? w.textContent.replace(/\\s+/g,' ').trim() : '', stillOpen: !!document.querySelector('.modal-card') };
+    })()`);
+    out.phoneWarn = phoneWarn;
+    check('无设备时连接手机给出明确提示', phoneWarn.stillOpen && /adb|手机|设备|抓包内核/.test(phoneWarn.text), JSON.stringify(phoneWarn).slice(0, 200));
+
+    // 面板截图（用于文档）
+    const phoneShot = path.join(__dirname, '..', 'scripts', 'smoke-phone.png');
+    const phonePng = await mainWindow.webContents.capturePage();
+    fs.writeFileSync(phoneShot, phonePng.toPNG());
+    check('手机面板截图已保存', fs.existsSync(phoneShot), phoneShot);
+
+    // 关闭面板
+    await mainWindow.webContents.executeJavaScript(`(function(){ var c = document.querySelector('.modal-close'); c && c.click(); return !!c; })()`);
+    await sleep(300);
+    const modalClosed = await mainWindow.webContents.executeJavaScript(`!document.querySelector('.modal-card')`);
+    check('关闭后手机面板消失', modalClosed, '');
+
     // 非管理员下尝试开启全局抓包，应返回 ADMIN_REQUIRED
     try {
       globalCapture.start({ proxyPort: port, getSelfPids: () => new Set([process.pid]) });

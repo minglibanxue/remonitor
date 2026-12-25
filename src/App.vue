@@ -28,6 +28,9 @@
         <span class="chip" :class="state.forwarding.on ? 'fwd' : 'off'">
           <i class="dot"></i>流量转发 {{ state.forwarding.on ? '→ ' + state.forwarding.target : '关闭' }}
         </span>
+        <button class="chip chip-act" :class="state.phone.connected ? 'ok' : 'off'" title="用数据线连接手机，抓手机上的包" @click="openPhone">
+          <i class="dot"></i>手机 {{ state.phone.connected ? '已连接' : '连接手机' }}
+        </button>
       </div>
     </header>
 
@@ -251,6 +254,85 @@
       </section>
     </main>
 
+    <!-- 手机抓包面板 -->
+    <div v-if="phoneOpen" class="modal-mask" @click.self="closePhone">
+      <div class="modal-card">
+        <div class="modal-head">
+          <div class="modal-title">手机抓包<span class="modal-sub">USB 数据线 · 自动配置代理</span></div>
+          <button class="modal-close" title="关闭" @click="closePhone">×</button>
+        </div>
+
+        <div class="modal-body">
+          <div class="phone-status" :class="state.phone.connected ? 'on' : (state.phone.adbFound ? 'idle' : 'bad')">
+            <span class="ps-dot"></span>
+            <span v-if="state.phone.connected">
+              已连接 {{ state.phone.model || state.phone.serial }} · 手机代理 → 127.0.0.1:{{ state.phone.port }}
+            </span>
+            <span v-else-if="!state.phone.adbFound">未找到 adb，请先完成「第一步」</span>
+            <span v-else>未连接手机</span>
+          </div>
+
+          <ol class="steps">
+            <li>数据线连上手机，打开「开发者选项 → USB 调试」，手机弹窗点「允许」。</li>
+            <li>点「连接手机」：自动建立反向隧道并把手机代理设为 127.0.0.1:端口，不用手点 WiFi 设置。</li>
+            <li>首次使用点「推送证书到手机」，再在手机上安装并信任根证书。</li>
+          </ol>
+
+          <div class="phone-section">
+            <div class="phone-section-head">
+              <span>第一步 · adb 工具</span>
+              <span class="phone-path" v-if="state.phone.adbPath">{{ state.phone.adbPath }}</span>
+            </div>
+            <div class="phone-actions">
+              <button class="btn small" :disabled="phoneBusy.adb" @click="setupAdb">下载并配置 adb</button>
+              <button class="btn small ghost" :disabled="phoneBusy.adb" @click="chooseAdb">手动指定 adb.exe</button>
+            </div>
+            <div class="phone-progress" v-if="phoneProgress">{{ phoneProgress }}</div>
+          </div>
+
+          <div class="phone-section">
+            <div class="phone-section-head">
+              <span>第二步 · 选择手机</span>
+              <button class="btn small ghost" :disabled="phoneBusy.devices" @click="refreshDevices">
+                {{ phoneBusy.devices ? '读取中…' : '刷新设备' }}
+              </button>
+            </div>
+            <div class="dev-list" v-if="state.phone.devices.length">
+              <label
+                v-for="d in state.phone.devices"
+                :key="d.serial"
+                class="dev"
+                :class="{ active: phoneSerial === d.serial, dis: d.state !== 'device' }"
+              >
+                <input type="radio" :value="d.serial" v-model="phoneSerial" :disabled="d.state !== 'device'" />
+                <span class="dev-model">{{ d.model }}</span>
+                <span class="dev-serial">{{ d.serial }}</span>
+                <span class="dev-state" :class="d.state === 'device' ? 'ok' : 'warn'">{{ d.stateLabel }}</span>
+              </label>
+            </div>
+            <div class="muted" v-else-if="phoneBusy.devices">正在读取设备…</div>
+            <div class="muted" v-else>暂无设备：插上数据线并打开 USB 调试后点击「刷新设备」</div>
+          </div>
+
+          <div class="phone-section">
+            <div class="phone-section-head"><span>第三步 · 连接 / 证书</span></div>
+            <div class="phone-actions">
+              <button class="btn primary" v-if="!state.phone.connected" :disabled="phoneBusy.connect || !state.proxyReady" @click="connectPhone">连接手机</button>
+              <button class="btn" v-else :disabled="phoneBusy.connect" @click="disconnectPhone">断开手机</button>
+              <button class="btn" :disabled="phoneBusy.cert" @click="pushCert">推送证书到手机</button>
+            </div>
+            <div class="phone-warn" v-if="state.phone.lastError">{{ state.phone.lastError }}</div>
+            <div class="phone-warn warn-soft" v-if="state.phone.warning">{{ state.phone.warning }}</div>
+          </div>
+
+          <div class="phone-note">
+            手机流量经 USB 隧道进入本机抓包内核，抓到的请求与电脑的混在同一列表，用搜索框按域名过滤即可。<br />
+            Android 7+ 上普通 App 默认不信任用户安装的证书（浏览器可以）：要抓 App 的 HTTPS 需把证书装进系统证书区（root 或 LSPosed 模块），属系统限制。
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- 图片行悬浮缩略图 -->
     <Teleport to="body">
       <div v-if="hover.show" class="hover-thumb" :style="{ left: hover.x + 'px', top: hover.y + 'px' }">
@@ -308,6 +390,10 @@ const state = ref({
   forwarding: { on: false, target: '' },
   cert: { installed: false, subject: '', path: '' },
   isAdmin: false,
+  phone: {
+    connected: false, serial: '', model: '', port: 0,
+    adbFound: false, adbPath: '', devices: [], lastError: '', warning: '',
+  },
 });
 
 const sessions = ref([]);
@@ -323,6 +409,110 @@ const bannerAdmin = ref(false);
 const toasts = ref([]);
 const busy = reactive({ proxy: false, global: false, cert: false });
 const listBodyRef = ref(null);
+
+// ── 手机抓包面板 ────────────────────────────────────────────────────────────
+const phoneOpen = ref(false);
+const phoneSerial = ref('');
+const phoneProgress = ref('');
+const phoneBusy = reactive({ devices: false, connect: false, cert: false, adb: false });
+let offPhoneProgress = null;
+
+async function openPhone() {
+  phoneOpen.value = true;
+  await refreshDevices();
+}
+
+function closePhone() {
+  phoneOpen.value = false;
+  phoneProgress.value = '';
+}
+
+async function refreshDevices() {
+  if (phoneBusy.devices) return;
+  phoneBusy.devices = true;
+  try {
+    const r = await api.phoneDevices();
+    if (!r.ok && r.message) {
+      if (r.code !== 'ADB_MISSING') notify(r.message, 'error', 4200);
+    }
+    const list = (r.devices || (r.phone && r.phone.devices) || []).filter((d) => d.state === 'device');
+    if (!phoneSerial.value && list.length) phoneSerial.value = list[0].serial;
+    if (phoneSerial.value && !list.some((d) => d.serial === phoneSerial.value)) phoneSerial.value = list.length ? list[0].serial : '';
+  } finally {
+    phoneBusy.devices = false;
+  }
+}
+
+async function connectPhone() {
+  if (phoneBusy.connect) return;
+  phoneBusy.connect = true;
+  try {
+    const r = await api.phoneConnect(phoneSerial.value);
+    if (r.ok) {
+      notify('手机已连接：' + (r.phone.model || r.phone.serial) + '，现在打开手机上的网页或 App 即可看到请求', 'success', 4200);
+    } else {
+      notify('连接失败：' + (r.message || '未知错误'), 'error', 5200);
+    }
+  } finally {
+    phoneBusy.connect = false;
+  }
+}
+
+async function disconnectPhone() {
+  if (phoneBusy.connect) return;
+  phoneBusy.connect = true;
+  try {
+    const r = await api.phoneDisconnect();
+    if (r.ok) notify('已断开手机，手机代理已恢复', 'success');
+    else notify('断开失败：' + (r.message || ''), 'error');
+  } finally {
+    phoneBusy.connect = false;
+  }
+}
+
+async function pushCert() {
+  if (phoneBusy.cert) return;
+  phoneBusy.cert = true;
+  try {
+    const r = await api.phonePushCert();
+    if (r.ok) notify('证书已推送到手机 ' + r.info.remote + '，请按手机提示安装并信任', 'success', 5200);
+    else notify('推送失败：' + (r.message || ''), 'error', 4800);
+  } finally {
+    phoneBusy.cert = false;
+  }
+}
+
+async function setupAdb() {
+  if (phoneBusy.adb) return;
+  phoneBusy.adb = true;
+  phoneProgress.value = '准备下载…';
+  try {
+    const r = await api.phoneSetupAdb();
+    if (r.ok) {
+      notify('adb 已就绪：' + r.path, 'success', 4200);
+      phoneProgress.value = '';
+      await refreshDevices();
+    } else {
+      notify('配置 adb 失败：' + (r.message || ''), 'error', 5200);
+    }
+  } finally {
+    phoneBusy.adb = false;
+  }
+}
+
+async function chooseAdb() {
+  if (phoneBusy.adb) return;
+  phoneBusy.adb = true;
+  try {
+    const r = await api.phoneChooseAdb();
+    if (r.ok) {
+      notify('已使用 adb：' + r.path, 'success');
+      await refreshDevices();
+    } else if (!r.canceled) notify(r.message || '未识别到可用的 adb.exe', 'error', 4200);
+  } finally {
+    phoneBusy.adb = false;
+  }
+}
 
 let toastSeq = 0;
 function notify(msg, type = 'info', ms = 3200) {
@@ -670,6 +860,10 @@ onMounted(async () => {
   offs.push(api.onRemove((ids) => applyRemove(ids)));
   offs.push(api.onReset(() => resetAll()));
   [offState, offBatch, offRemove, offReset] = offs;
+  offPhoneProgress = api.onPhoneProgress((p) => {
+    if (!p) return;
+    phoneProgress.value = p.text || '';
+  });
 
   try {
     const init = await api.getState();
@@ -678,6 +872,7 @@ onMounted(async () => {
       if (init.state.forwarding && init.state.forwarding.on) {
         forwardInput.value = init.state.forwarding.target || '';
       }
+      if (init.state.phone && init.state.phone.serial) phoneSerial.value = init.state.phone.serial;
       if (Array.isArray(init.list) && init.list.length) applyBatch(init.list);
     }
   } catch (e) {
@@ -688,5 +883,6 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   window.removeEventListener('blur', hideHover);
   try { offState && offState(); offBatch && offBatch(); offRemove && offRemove(); offReset && offReset(); } catch (e) { /* ignore */ }
+  try { offPhoneProgress && offPhoneProgress(); } catch (e) { /* ignore */ }
 });
 </script>

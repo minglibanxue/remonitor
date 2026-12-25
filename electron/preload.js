@@ -20,6 +20,20 @@ contextBridge.exposeInMainWorld('sniffkit', {
   copy: (text) => ipcRenderer.invoke('app:copy', text),
   restartAdmin: () => ipcRenderer.invoke('app:restart-admin'),
 
+  // 手机抓包（USB / adb reverse）
+  phoneStatus: () => ipcRenderer.invoke('phone:status'),
+  phoneDevices: () => ipcRenderer.invoke('phone:list-devices'),
+  phoneConnect: (serial) => ipcRenderer.invoke('phone:connect', { serial }),
+  phoneDisconnect: () => ipcRenderer.invoke('phone:disconnect'),
+  phonePushCert: () => ipcRenderer.invoke('phone:push-cert'),
+  phoneSetupAdb: () => ipcRenderer.invoke('phone:setup-adb'),
+  phoneChooseAdb: () => ipcRenderer.invoke('phone:choose-adb'),
+  onPhoneProgress: (cb) => {
+    const fn = (_e, p) => cb(p);
+    ipcRenderer.on('phone:progress', fn);
+    return () => ipcRenderer.removeListener('phone:progress', fn);
+  },
+
   onState: (cb) => {
     const fn = (_e, st) => cb(st);
     ipcRenderer.on('state:update', fn);

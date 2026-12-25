@@ -1,6 +1,6 @@
 {
   "name": "sniffkit",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "private": true,
   "description": "SniffKit - 桌面抓包分析工具（HTTP/HTTPS 抓包、流量转发、图片/视频/电子书嗅探）",
   "author": "minglibanxue",
@@ -10,7 +10,7 @@
     "dev": "vite",
     "build": "vite build",
     "start": "electron .",
-    "test": "node scripts/test-core.js && node scripts/test-global-logic.js",
+    "test": "node scripts/test-core.js && node scripts/test-global-logic.js && node scripts/test-adb.js",
     "smoke": "npm run build && node scripts/run-smoke.js",
     "dist": "npm run build && electron-builder --win --publish never"
   },

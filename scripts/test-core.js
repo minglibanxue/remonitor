@@ -10,6 +10,9 @@ const http = require('http');
 const cp = require('child_process');
 
 const ROOT = path.join(__dirname, '..');
+// 目标站点端口可覆盖：某些环境（CI/云主机）18080 可能已被占用
+const TARGET_PORT = Number(process.env.SNIFFKIT_TEST_PORT || 18080);
+const TARGET = 'http://127.0.0.1:' + TARGET_PORT;
 const TEST_DIR = path.join(os.tmpdir(), 'sniffkit-test-data-' + Date.now());
 process.env.WHISTLE_PATH = path.join(TEST_DIR, 'whistle');
 
@@ -35,7 +38,7 @@ function startTarget() {
     else if (u === '/download/noext') { res.writeHead(200, { 'Content-Type': 'application/octet-stream' }); res.end(PNG_1PX); }
     else { res.writeHead(404); res.end('not found'); }
   });
-  return new Promise((resolve) => srv.listen(18080, '127.0.0.1', () => resolve(srv)));
+  return new Promise((resolve) => srv.listen(TARGET_PORT, '127.0.0.1', () => resolve(srv)));
 }
 
 function proxyGet(port, url, opts = {}) {
@@ -67,14 +70,14 @@ function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
   check('getForward 初始为空', whistleCore.getForward() === '');
 
   const reqs = [
-    ['GET', 'http://127.0.0.1:18080/index.html'],
-    ['POST', 'http://127.0.0.1:18080/api/data.json', '{"hello":"world"}', { 'Content-Type': 'application/json' }],
-    ['GET', 'http://127.0.0.1:18080/pic.png'],
-    ['GET', 'http://127.0.0.1:18080/video/stream.m3u8'],
-    ['GET', 'http://127.0.0.1:18080/movie.mp4'],
-    ['GET', 'http://127.0.0.1:18080/books/demo.pdf'],
-    ['GET', 'http://127.0.0.1:18080/books/story.epub'],
-    ['GET', 'http://127.0.0.1:18080/download/noext'],
+    ['GET', TARGET + '/index.html'],
+    ['POST', TARGET + '/api/data.json', '{"hello":"world"}', { 'Content-Type': 'application/json' }],
+    ['GET', TARGET + '/pic.png'],
+    ['GET', TARGET + '/video/stream.m3u8'],
+    ['GET', TARGET + '/movie.mp4'],
+    ['GET', TARGET + '/books/demo.pdf'],
+    ['GET', TARGET + '/books/story.epub'],
+    ['GET', TARGET + '/download/noext'],
   ];
   for (const [m, u, body, headers] of reqs) {
     const r = await proxyGet(up.port, u, { method: m, body, headers });
@@ -128,9 +131,9 @@ function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
     });
   `);
   const child = cp.fork(upScript, [], { env: Object.assign({}, process.env, { WHISTLE_PATH: path.join(TEST_DIR, 'whistle-up') }), stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
-  await new Promise((resolve) => { child.once('message', (m) => { if (m === 'ready') resolve(); }); setTimeout(resolve, 4000); });
+  await new Promise((resolve) => { child.once('message', (m) => { if (m === 'ready') resolve(); }); setTimeout(resolve, 12000); });
   whistleCore.setForward('127.0.0.1:18997');
-  const fr = await proxyGet(up.port, 'http://127.0.0.1:18080/index.html?via=forward');
+  const fr = await proxyGet(up.port, TARGET + '/index.html?via=forward');
   await sleep(1200);
   const upData = await new Promise((resolve) => { child.once('message', resolve); child.send('get'); setTimeout(() => resolve({ urls: [] }), 2500); });
   console.log('forward resp', fr, 'upstream urls:', upData.urls);
